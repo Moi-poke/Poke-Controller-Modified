@@ -546,6 +546,8 @@ class PokeControllerApp:
             print("Port is already opened and being closed.")
             self.ser.closeSerial()
             self.keyPress = None
+            if self.keyboard is not None:
+                self.keyboard.key = None
             self.activateSerial()
         else:
             if self.ser.openSerial(
@@ -558,6 +560,8 @@ class PokeControllerApp:
                     "COM Port " + str(self.com_port.get()) + " connected successfully"
                 )
                 self.keyPress = KeyPress(self.ser)
+                if self.keyboard is not None:
+                    self.keyboard.key = self.keyPress
                 self.settings.com_port.set(self.com_port.get())
                 self.settings.baud_rate.set(self.baud_rate.get())
                 self.settings.save()
@@ -567,6 +571,8 @@ class PokeControllerApp:
             print("Port is already opened and being closed.")
             self.ser.closeSerial()
             self.keyPress = None
+            if self.keyboard is not None:
+                self.keyboard.key = None
 
     def activateKeyboard(self) -> None:
         is_windows = platform.system() == "Windows"
