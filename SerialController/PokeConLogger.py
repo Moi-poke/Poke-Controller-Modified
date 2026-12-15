@@ -43,18 +43,12 @@ def root_logger():  # type: ignore
     handler = StreamHandler()
     handler.setFormatter(formatter)
 
-    try:
-        if "SerialController" in os.listdir():
-            path = ".\log"
-        else:
-            path = "..\log"
-        os.makedirs(path)
-    except FileExistsError:
-        pass
+    log_dir = os.path.join("..", "log")
+    os.makedirs(log_dir, exist_ok=True)
 
     # ファイルハンドラを作成
     rh = logging.FileHandler(
-        r"../log/log_" + time + ".log",
+        os.path.join(log_dir, f"log_{time}.log"),
         encoding="utf-8",
     )
 
