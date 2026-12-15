@@ -30,7 +30,7 @@ from Menubar import PokeController_Menubar
 # from get_pokestatistics import GetFromHomeGUI
 
 NAME = "Poke-Controller"
-VERSION = "v3.1.3 Modified"  # based on 1.0-beta3(custom by @dragonite303)
+VERSION = "v3.1.4 Modified"  # based on 1.0-beta3(custom by @dragonite303)
 
 
 """
@@ -361,13 +361,12 @@ class PokeControllerApp:
                     "An error occurred when displaying the camera name in the Win/Mac environment."
                 )
                 self.Camera_Name.config(state="disable")
-        elif platform.system() != "Linux":
+        elif platform.system() == "Linux":
             self.camera_name_fromDLL.set(
                 "Linux environment. So that cannot show Camera name."
             )
             self.Camera_Name.config(state="disable")
             self.cb_use_keyboard.config(state="disable")
-            return
         else:
             self.camera_name_fromDLL.set(
                 "Unknown environment. Cannot show Camera name."
@@ -418,8 +417,10 @@ class PokeControllerApp:
         self.camera.openCamera(self.camera_id.get())
 
     def assignCamera(self, event: Any) -> None:
-        if platform.system() != "Linux":
-            self.camera_name_fromDLL.set(self.camera_dic[self.camera_id.get()])  # type: ignore
+        if platform.system() != "Linux" and self.camera_dic is not None:
+            cam_name = self.camera_dic.get(self.camera_id.get())
+            if cam_name is not None:
+                self.camera_name_fromDLL.set(cam_name)
 
     def locateCameraCmbbox(self) -> None:
         if platform.system() == "Windows":
@@ -434,25 +435,33 @@ class PokeControllerApp:
                 cam_id: device.Name for cam_id, device in enumerate(captureDevices)
             }
 
-            self.camera_dic[str(max(list(self.camera_dic.keys())) + 1)] = "Disable"
-            self.Camera_Name["values"] = [device for device in self.camera_dic.values()]
+            next_id = max(self.camera_dic.keys(), default=-1) + 1
+            self.camera_dic[next_id] = "Disable"
+            self.Camera_Name["values"] = list(self.camera_dic.values())
             logger.debug(
                 f"Camera list: {[device for device in self.camera_dic.values()]}"
             )
             dev_num = len(self.camera_dic)
 
         elif platform.system() == "Darwin":
-            cmd = 'system_profiler SPCameraDataType | grep "^    [^ ]" | sed "s/    //" | sed "s/://" '
-            res = subprocess.run(cmd, stdout=subprocess.PIPE, shell=True)
-            # 出力結果の加工
-            ret = res.stdout.decode("utf-8")
-            cam_list = list(filter(lambda a: a != "", ret.split("\n")))
+            res = subprocess.run(
+                ["system_profiler", "SPCameraDataType"],
+                stdout=subprocess.PIPE,
+                check=False,
+            )
+            ret = res.stdout.decode("utf-8", errors="replace")
+            cam_list = [
+                line[4:].replace(":", "", 1)
+                for line in ret.splitlines()
+                if line.startswith("    ") and len(line) > 4 and line[4] != " "
+            ]
             self.camera_dic = {
                 cam_id: camera_name for cam_id, camera_name in enumerate(cam_list)
             }
-            dev_num = len(self.Camera_Name["values"])
-            self.camera_dic[str(max(list(self.camera_dic.keys())) + 1)] = "Disable"
-            self.Camera_Name["values"] = [device for device in self.camera_dic.values()]
+            next_id = max(self.camera_dic.keys(), default=-1) + 1
+            self.camera_dic[next_id] = "Disable"
+            self.Camera_Name["values"] = list(self.camera_dic.values())
+            dev_num = len(self.camera_dic)
         else:
             return None
         if self.camera_id.get() > dev_num - 1:
@@ -473,10 +482,9 @@ class PokeControllerApp:
         directory = "Captures"
         logger.debug(f"Open folder: '{directory}'")
         if platform.system() == "Windows":
-            subprocess.call(f'explorer "{directory}"')
+            subprocess.call(["explorer", directory])
         elif platform.system() == "Darwin":
-            command = f'open "{directory}"'
-            subprocess.run(command, shell=True)
+            subprocess.run(["open", directory], check=False)
 
     def OpenCommandDir(self) -> None:
         if self.Command_nb.index("current") == 0:  # type: ignore
@@ -485,24 +493,21 @@ class PokeControllerApp:
             directory = os.path.join("Commands", "McuCommands")
         logger.debug(f"Open folder: '{directory}'")
         if platform.system() == "Windows":
-            subprocess.call(f'explorer "{directory}"')
+            subprocess.call(["explorer", directory])
         elif platform.system() == "Darwin":
-            command = f'open "{directory}"'
-            subprocess.run(command, shell=True)
+            subprocess.run(["open", directory], check=False)
 
     def set_cameraid(self, event: Any = None) -> None:
         if self.camera_dic is None:
             return
         keys = [k for k, v in self.camera_dic.items() if v == self.Camera_Name.get()]
         if keys:
-            ret = keys[0]
-        else:
-            ret = None
-        self.camera_id.set(ret)
+            self.camera_id.set(keys[0])
 
     def applyFps(self, event: Any = None) -> None:
         print("changed FPS to: " + self.fps.get() + " [fps]")
         self.preview.setFps(self.fps.get())
+        self.camera.fps = int(self.fps.get())
 
     def applyBaudRate(self, event: Any = None) -> None:
         # 未実装
@@ -541,6 +546,8 @@ class PokeControllerApp:
             print("Port is already opened and being closed.")
             self.ser.closeSerial()
             self.keyPress = None
+            if self.keyboard is not None:
+                self.keyboard.key = None
             self.activateSerial()
         else:
             if self.ser.openSerial(
@@ -553,6 +560,8 @@ class PokeControllerApp:
                     "COM Port " + str(self.com_port.get()) + " connected successfully"
                 )
                 self.keyPress = KeyPress(self.ser)
+                if self.keyboard is not None:
+                    self.keyboard.key = self.keyPress
                 self.settings.com_port.set(self.com_port.get())
                 self.settings.baud_rate.set(self.baud_rate.get())
                 self.settings.save()
@@ -562,6 +571,8 @@ class PokeControllerApp:
             print("Port is already opened and being closed.")
             self.ser.closeSerial()
             self.keyPress = None
+            if self.keyboard is not None:
+                self.keyboard.key = None
 
     def activateKeyboard(self) -> None:
         is_windows = platform.system() == "Windows"

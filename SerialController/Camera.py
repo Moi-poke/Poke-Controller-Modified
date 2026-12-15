@@ -162,9 +162,10 @@ class CustomQueue(queue.Queue):
         self.last_frame = frame
 
     def get(self, block: bool = True, timeout: float | None = None) -> Any:
-        if not self.empty():
-            return super().get(block, timeout)
-        return self.last_frame  # キューが空なら最新フレームを返す
+        try:
+            return super().get(block=False)
+        except queue.Empty:
+            return self.last_frame  # キューが空なら最新フレームを返す
 
 
 class Camera:
@@ -174,10 +175,12 @@ class Camera:
         self.capture_size = (1280, 720)
         self.capture_dir = "Captures"
         self.frame_queue: CustomQueue = CustomQueue()
+        self.thread: threading.Thread | None = None
+        self._stop_event = threading.Event()
 
     def openCamera(self, cameraId: int) -> None:
         self.frame_queue = CustomQueue()
-        if self.camera is not None and self.camera.isOpened():
+        if self.camera is not None or (self.thread is not None and self.thread.is_alive()):
             logger.debug("Camera is already opened")
             self.destroy()
 
@@ -249,9 +252,15 @@ class Camera:
         else:
             filename = filename + ".png"
 
-        image_bgr = self.readFrame()
-        if image_bgr is None:
-            return
+        if img is not None:
+            image_bgr = img
+        else:
+            image_bgr = self.readFrame()
+            if image_bgr is None:
+                print("Capture Failed")
+                logger.error("Capture Failed: frame is None")
+                return
+
         if crop is None:
             image = image_bgr
         elif crop == 1 or crop == "1":
@@ -261,65 +270,65 @@ class Camera:
                 crop_ax[1] : crop_ax[1] + crop_ax[3],
                 crop_ax[0] : crop_ax[0] + crop_ax[2],
             ]
-        elif img is not None:
-            image = img
         else:
             image = image_bgr
 
         save_path = _get_save_filespec(filename)
-
-        if not os.path.exists(os.path.dirname(save_path)) or not os.path.isdir(
-            os.path.dirname(save_path)
-        ):
-            # 保存先ディレクトリが存在しないか、同名のファイルが存在する場合（existsはファイルとフォルダを区別しない）
-            os.makedirs(os.path.dirname(save_path))
+        save_dir = os.path.dirname(save_path)
+        if save_dir and not os.path.isdir(save_dir):
+            os.makedirs(save_dir, exist_ok=True)
             logger.debug("Created Capture folder")
 
         try:
-            imwrite(save_path, image)
-            logger.debug(f"Capture succeeded: {save_path}")
-            print("capture succeeded: " + save_path)
+            if imwrite(save_path, image):
+                logger.debug(f"Capture succeeded: {save_path}")
+                print("capture succeeded: " + save_path)
+            else:
+                print("Capture Failed")
+                logger.error(f"Capture Failed: {save_path}")
         except cv2.error as e:
             print("Capture Failed")
             logger.error(f"Capture Failed :{e}")
 
     def destroy(self) -> None:
-        if self.camera is not None and self.camera.isOpened():
-            self.camera.release()
+        self.camera_thread_stop()
+        if self.camera is not None:
+            if self.camera.isOpened():
+                self.camera.release()
             self.camera = None
-
-            self.camera_thread_stop()
             logger.debug("Camera destroyed")
 
     def camera_thread_start(self) -> None:
         if self.camera is None:
             logger.error("Camera is not opened")
             return
+        self.camera_thread_stop()
+        self._stop_event.clear()
         logger.debug("Camera thread starting")
-        self.thread = threading.Thread(target=self.camera_update, name="CameraThread")
+        self.thread = threading.Thread(
+            target=self.camera_update, name="CameraThread", daemon=True
+        )
         self.thread.start()
 
     def camera_thread_stop(self) -> None:
-        if self.camera is None:
-            logger.error("Camera is not opened")
-            return
-        logger.debug("Camera thread stopping")
-        self.thread.join()
-        self.camera.release()
-        self.camera = None
-        logger.debug("Camera thread stopped")
+        self._stop_event.set()
+        if self.thread is not None and self.thread.is_alive():
+            logger.debug("Camera thread stopping")
+            self.thread.join(timeout=5.0)
+            logger.debug("Camera thread stopped")
+        self.thread = None
 
     def camera_update(self) -> None:
-        if self.camera is None:
+        cam = self.camera
+        if cam is None:
             logger.error("Camera is not opened")
             return
         logger.debug("Camera update thread started")
-        while self.camera.isOpened():
-            _, frame = self.camera.read()
-            self.frame_queue.put(frame)
-            sleep(1 / self.fps)
-            if self.camera is None:
-                break
+        while not self._stop_event.is_set() and cam.isOpened():
+            ret, frame = cam.read()
+            if ret and frame is not None:
+                self.frame_queue.put(frame)
+            self._stop_event.wait(1 / max(1, int(self.fps)))
 
 
 # カメラの読み込み処理をマルチプロセス化する
@@ -418,33 +427,37 @@ class CameraQueue:
         else:
             filename = filename + ".png"
 
+        source_img = img if img is not None else self.image_bgr
+        if source_img is None:
+            print("Capture Failed")
+            logger.error("Capture Failed: frame is None")
+            return
+
         if crop is None:
-            image = self.image_bgr
+            image = source_img
         elif crop == 1 or crop == "1":
-            image = self.image_bgr[crop_ax[1] : crop_ax[3], crop_ax[0] : crop_ax[2]]
+            image = source_img[crop_ax[1] : crop_ax[3], crop_ax[0] : crop_ax[2]]
         elif crop == 2 or crop == "2":
-            image = self.image_bgr[
+            image = source_img[
                 crop_ax[1] : crop_ax[1] + crop_ax[3],
                 crop_ax[0] : crop_ax[0] + crop_ax[2],
             ]
-        elif img is not None:
-            image = img
         else:
-            image = self.image_bgr
+            image = source_img
 
         save_path = _get_save_filespec(filename)
-
-        if not os.path.exists(os.path.dirname(save_path)) or not os.path.isdir(
-            os.path.dirname(save_path)
-        ):
-            # 保存先ディレクトリが存在しないか、同名のファイルが存在する場合（existsはファイルとフォルダを区別しない）
-            os.makedirs(os.path.dirname(save_path))
+        save_dir = os.path.dirname(save_path)
+        if save_dir and not os.path.isdir(save_dir):
+            os.makedirs(save_dir, exist_ok=True)
             logger.debug("Created Capture folder")
 
         try:
-            imwrite(save_path, image)
-            logger.debug(f"Capture succeeded: {save_path}")
-            print("capture succeeded: " + save_path)
+            if imwrite(save_path, image):
+                logger.debug(f"Capture succeeded: {save_path}")
+                print("capture succeeded: " + save_path)
+            else:
+                print("Capture Failed")
+                logger.error(f"Capture Failed: {save_path}")
         except cv2.error as e:
             print("Capture Failed")
             logger.error(f"Capture Failed :{e}")

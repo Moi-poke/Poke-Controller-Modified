@@ -28,7 +28,9 @@ class Line_Notify:
                 for key, token in self.token_list.items()
             ]
             self.res = [
-                requests.get("https://notify-api.line.me/api/status", headers=head)
+                requests.get(
+                    "https://notify-api.line.me/api/status", headers=head, timeout=10
+                )
                 for head in self.headers
             ]
             self.status = [responses.status_code for responses in self.res]
@@ -77,7 +79,9 @@ class Line_Notify:
         try:
             headers = {"Authorization": f"Bearer {self.token_list[token]}"}
             data = {"Message": f"{notification_message}"}
-            self.res = requests.post(line_notify_api, headers=headers, data=data)
+            self.res = requests.post(
+                line_notify_api, headers=headers, data=data, timeout=10
+            )
             if self.res.status_code == 200:
                 print("[LINE]テキストを送信しました。")
                 logger.info("Send text")
@@ -115,7 +119,7 @@ class Line_Notify:
             data = {"Message": f"{notification_message}"}
             files = {"imageFile": b_frame}
             self.res = requests.post(
-                line_notify_api, headers=headers, params=data, files=files
+                line_notify_api, headers=headers, params=data, files=files, timeout=10
             )
             if self.res.status_code == 200:
                 print("[LINE]テキストと画像を送信しました。")

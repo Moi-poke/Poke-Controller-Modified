@@ -66,11 +66,11 @@ class Sender:
             else:
                 print('connecting to ' + portName)
                 self._logger.info('connecting to ' + portName)
-                self.ser = serial.Serial(portName, 9600)
+                self.ser = serial.Serial(portName, baudrate)
                 return True
         except IOError as e:
             print('COM Port: can\'t be established')
-            self._logger.error('COM Port: can\'t be established', e)
+            self._logger.error("COM Port: can't be established: %s", e)
             # print(e)
             return False
 
@@ -127,7 +127,7 @@ class Sender:
             useRStick = int(output[0], 16) >> 0 & 1
             useLStick = int(output[0], 16) >> 1 & 1
             Hat = self.Hat[int(output[1])]
-            if Hat is not "CENTER":
+            if Hat != "CENTER":
                 btns = btns + ['Hat.' + str(Hat)]
             LStick = list(map(lambda x: int(x, 16), output[2:4]))
             RStick = list(map(lambda x: int(x, 16), output[4:]))
@@ -158,7 +158,7 @@ class Sender:
                         pass
                 elif useLStick or useRStick:
                     if LStick == [128, 128] and RStick == [128, 128]:
-                        if useRStick and useRStick:
+                        if useLStick and useRStick:
                             if len(btns) == 3:
                                 print('self.press({}, '
                                       'duration={:.2f})'.format(", ".join(btns[1:]),
@@ -290,4 +290,4 @@ class Sender:
                                                                                       self.time_bef - self.time_aft)
                                            )
         except Exception as e:
-            self._logger.error("Error:", e)
+            self._logger.error("Error: %s", e)

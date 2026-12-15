@@ -4,6 +4,7 @@
 from typing import Any
 import cv2
 import os
+import platform
 import time
 import tkinter as tk
 from tkinter.scrolledtext import ScrolledText
@@ -235,14 +236,13 @@ class CaptureArea(tk.Canvas):
             crop=1,
             crop_ax=[
                 int(self.min_x * ratio_x),
-                int(self.min_y * ratio_x),
+                int(self.min_y * ratio_y),
                 int(self.max_x * ratio_x),
-                int(self.max_y * ratio_x),
+                int(self.max_y * ratio_y),
             ],
         )
 
-        t = 0
-        self.after(250, self.delete("SelectArea"))
+        self.after(250, self.delete, "SelectArea")
 
         if self.master.is_use_left_stick_mouse.get():
             self.BindLeftClick()
@@ -265,30 +265,37 @@ class CaptureArea(tk.Canvas):
         )
 
     def mouseCtrlLeftPress(self, event):
-        _img = cv2.cvtColor(self.camera.readFrame(), cv2.COLOR_BGR2RGB)
+        frame = self.camera.readFrame()
+        if frame is None:
+            logger.warning("Cannot read frame on Ctrl+Left click")
+            return
+        _img = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         if self.master.is_use_left_stick_mouse.get():
             self.UnbindLeftClick()
         x, y = event.x, event.y
         ratio_x = float(self.camera.capture_size[0] / self.show_size[0])
         ratio_y = float(self.camera.capture_size[1] / self.show_size[1])
+        height, width = _img.shape[:2]
+        cap_x = max(0, min(width - 1, int(x * ratio_x)))
+        cap_y = max(0, min(height - 1, int(y * ratio_y)))
         print(
             "Mouse down: Show ({}, {}) / Capture ({}, {})".format(
-                x, y, int(x * ratio_x), int(y * ratio_y)
+                x, y, cap_x, cap_y
             )
         )
         print(
-            f"Color [R: {_img[int(y * ratio_y), int(x * ratio_x)][0]}, "
-            f"G: {_img[int(y * ratio_y), int(x * ratio_x)][1]}, "
-            f"B: {_img[int(y * ratio_y), int(x * ratio_x)][2]}]"
+            f"Color [R: {_img[cap_y, cap_x][0]}, "
+            f"G: {_img[cap_y, cap_x][1]}, "
+            f"B: {_img[cap_y, cap_x][2]}]"
         )
         hsv = cv2.cvtColor(_img, cv2.COLOR_RGB2HSV)
-        h = hsv[int(y * ratio_y), int(x * ratio_x)][0]
-        s = hsv[int(y * ratio_y), int(x * ratio_x)][1]
-        v = hsv[int(y * ratio_y), int(x * ratio_x)][2]
+        h = hsv[cap_y, cap_x][0]
+        s = hsv[cap_y, cap_x][1]
+        v = hsv[cap_y, cap_x][2]
         print(f"HSV [H: {h}, S: {s}, V: {v}]")
         logger.info(
             "Mouse down: Show ({}, {}) / Capture ({}, {})".format(
-                x, y, int(x * ratio_x), int(y * ratio_y)
+                x, y, cap_x, cap_y
             )
         )
 
@@ -345,7 +352,7 @@ class CaptureArea(tk.Canvas):
         elif mag >= 1:
             mag = 1
 
-        if (self._langle and self._lmag) is not None and isTakeLog:
+        if self._langle is not None and self._lmag is not None and isTakeLog:
             _time = time.perf_counter()
             if _time - self.calc_time > 0.05:
                 # thread_1 = threading.Thread(target=self.LStick.LStick,
@@ -456,7 +463,7 @@ class CaptureArea(tk.Canvas):
             mag = 0
         elif mag >= 1:
             mag = 1
-        if (self._langle and self._lmag) is not None and isTakeLog:
+        if self._rangle is not None and self._rmag is not None and isTakeLog:
             _time = time.perf_counter()
             if _time - self.calc_time > 0.05:
                 # thread_1 = threading.Thread(target=self.RStick.RStick,
@@ -615,9 +622,8 @@ class ControllerGUI:
 
         self.window = tk.Toplevel(root)
         self.window.title("Switch Controller Simulator")
-        root_geometry = root.geometry().split("+")
-        root_x = int(root_geometry[1])
-        root_y = int(root_geometry[2])
+        root_x = root.winfo_x()
+        root_y = root.winfo_y()
         self.window.geometry("%dx%d%+d%+d" % (600, 300, 250 + root_x, 125 + root_y))
         self.window.resizable(False, False)
 
@@ -763,8 +769,11 @@ class ControllerGUI:
         self.applyButtonColor(button)
 
     def applyButtonColor(self, button):
-        button["bg"] = "#343434"
-        button["fg"] = "#fff"
+        if platform.system() == "Darwin":
+            button["fg"] = "#000"
+        else:
+            button["bg"] = "#343434"
+            button["fg"] = "#fff"
 
     def bind(self, event, func):
         self.window.bind(event, func)
