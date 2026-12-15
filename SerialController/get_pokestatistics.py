@@ -37,7 +37,8 @@ def get_rank_match_result():
             print("最新のランクマッチのデータをダウンロード中…", end="")
             response = requests.post('https://api.battle.pokemon-home.com/cbd/competition/rankmatch/list',
                                      headers=headers_rank_match_list,
-                                     data=data)
+                                     data=data,
+                                     timeout=10)
             print("完了。保存中…", end="")
             data_ = response.json()
             with open(path, 'w', encoding="utf-8") as outfile:
@@ -395,7 +396,8 @@ class GetFromHomeGUI:
                             isSingle,
                             rst,
                             ts2, i),
-                        headers=headers_rank_poke_data
+                        headers=headers_rank_poke_data,
+                        timeout=10
                     )
                     _ = response.json()
                     print("{}/5 完了".format(i))

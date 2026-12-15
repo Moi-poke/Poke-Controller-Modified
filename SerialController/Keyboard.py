@@ -66,16 +66,65 @@ class SwitchKeyboardController(Keyboard):
         self.holding = []
         self.holdingDir = []
         self.holdingHatDir = []
-        self.key_map_B = {(i[1] if len(i[1]) == 1 else eval(str(i[1]))): eval(i[0]) for i in
-                          self.setting.items("KeyMap-Button")}
-        self.key_map_D = {(i[1] if len(i[1]) == 1 else eval(str(i[1]))): eval(i[0]) for i in
-                          self.setting.items("KeyMap-Direction")}
-        self.key_map_H = {(i[1] if len(i[1]) == 1 else eval(str(i[1]))): eval(i[0]) for i in
-                          self.setting.items("KeyMap-Hat")}
+        self.key_map_B = self._load_key_section("KeyMap-Button")
+        self.key_map_D = self._load_key_section("KeyMap-Direction")
+        self.key_map_H = self._load_key_section("KeyMap-Hat")
         self.key_map = {**self.key_map_B, **self.key_map_D, **self.key_map_H}
         # self._logger.debug(self.key_map)
 
         self._logger.debug('Initialization finished')
+
+    _DIRECTION_MAP = {
+        "Direction.UP": Direction.UP,
+        "Direction.RIGHT": Direction.RIGHT,
+        "Direction.DOWN": Direction.DOWN,
+        "Direction.LEFT": Direction.LEFT,
+        "Direction.UP_RIGHT": Direction.UP_RIGHT,
+        "Direction.DOWN_RIGHT": Direction.DOWN_RIGHT,
+        "Direction.DOWN_LEFT": Direction.DOWN_LEFT,
+        "Direction.UP_LEFT": Direction.UP_LEFT,
+        "Direction.R_UP": Direction.R_UP,
+        "Direction.R_RIGHT": Direction.R_RIGHT,
+        "Direction.R_DOWN": Direction.R_DOWN,
+        "Direction.R_LEFT": Direction.R_LEFT,
+        "Direction.R_UP_RIGHT": Direction.R_UP_RIGHT,
+        "Direction.R_DOWN_RIGHT": Direction.R_DOWN_RIGHT,
+        "Direction.R_DOWN_LEFT": Direction.R_DOWN_LEFT,
+        "Direction.R_UP_LEFT": Direction.R_UP_LEFT,
+    }
+
+    def _parse_target(self, target_str: str):
+        if target_str.startswith("Button."):
+            return Button.__members__.get(target_str[7:])
+        if target_str.startswith("Hat."):
+            return Hat.__members__.get(target_str[4:])
+        if target_str.startswith("Direction."):
+            return self._DIRECTION_MAP.get(target_str)
+        self._logger.warning(f"Unknown key target in settings.ini: {target_str}")
+        return None
+
+    def _parse_key_value(self, raw: str):
+        if len(raw) == 1:
+            return raw
+        if raw.isdigit():
+            return int(raw)
+        if raw.startswith("Key."):
+            member = Key.__members__.get(raw[4:])
+            if member is not None:
+                return member
+        self._logger.warning(f"Invalid key value in settings.ini: {raw}")
+        return None
+
+    def _load_key_section(self, section: str) -> dict:
+        result = {}
+        if not self.setting.has_section(section):
+            return result
+        for target_str, raw_key in self.setting.items(section):
+            parsed_key = self._parse_key_value(raw_key)
+            parsed_target = self._parse_target(target_str)
+            if parsed_key is not None and parsed_target is not None:
+                result[parsed_key] = parsed_target
+        return result
 
     def on_press(self, key):
         # for debug (show row key data)

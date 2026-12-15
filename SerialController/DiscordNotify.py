@@ -84,6 +84,7 @@ class Discord_Notify:
         config = {"webhooks": self.webhooks}
         with open(self.config_file, "w", encoding="utf-8") as f:
             yaml.safe_dump(config, f, allow_unicode=True)
+        os.chmod(self.config_file, 0o600)
 
     def get_webhook_url(self, index: int) -> str | None:
         """
@@ -176,7 +177,7 @@ class Discord_Notify:
                 if image_bytes is not None:
                     files = {"file": ("image.png", image_bytes, "image/png")}
             data = {"content": content}
-            response = requests.post(url, data=data, files=files)
+            response = requests.post(url, data=data, files=files, timeout=10)
             status_code = response.status_code
             if 200 <= status_code < 300:
                 print(f"{self.webhooks[index]['name']}にメッセージを送信しました。")

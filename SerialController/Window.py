@@ -444,11 +444,17 @@ class PokeControllerApp:
             dev_num = len(self.camera_dic)
 
         elif platform.system() == "Darwin":
-            cmd = 'system_profiler SPCameraDataType | grep "^    [^ ]" | sed "s/    //" | sed "s/://" '
-            res = subprocess.run(cmd, stdout=subprocess.PIPE, shell=True)
-            # 出力結果の加工
-            ret = res.stdout.decode("utf-8")
-            cam_list = list(filter(lambda a: a != "", ret.split("\n")))
+            res = subprocess.run(
+                ["system_profiler", "SPCameraDataType"],
+                stdout=subprocess.PIPE,
+                check=False,
+            )
+            ret = res.stdout.decode("utf-8", errors="replace")
+            cam_list = [
+                line[4:].replace(":", "", 1)
+                for line in ret.splitlines()
+                if line.startswith("    ") and len(line) > 4 and line[4] != " "
+            ]
             self.camera_dic = {
                 cam_id: camera_name for cam_id, camera_name in enumerate(cam_list)
             }
@@ -476,10 +482,9 @@ class PokeControllerApp:
         directory = "Captures"
         logger.debug(f"Open folder: '{directory}'")
         if platform.system() == "Windows":
-            subprocess.call(f'explorer "{directory}"')
+            subprocess.call(["explorer", directory])
         elif platform.system() == "Darwin":
-            command = f'open "{directory}"'
-            subprocess.run(command, shell=True)
+            subprocess.run(["open", directory], check=False)
 
     def OpenCommandDir(self) -> None:
         if self.Command_nb.index("current") == 0:  # type: ignore
@@ -488,10 +493,9 @@ class PokeControllerApp:
             directory = os.path.join("Commands", "McuCommands")
         logger.debug(f"Open folder: '{directory}'")
         if platform.system() == "Windows":
-            subprocess.call(f'explorer "{directory}"')
+            subprocess.call(["explorer", directory])
         elif platform.system() == "Darwin":
-            command = f'open "{directory}"'
-            subprocess.run(command, shell=True)
+            subprocess.run(["open", directory], check=False)
 
     def set_cameraid(self, event: Any = None) -> None:
         if self.camera_dic is None:
