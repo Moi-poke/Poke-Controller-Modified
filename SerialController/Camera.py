@@ -162,9 +162,10 @@ class CustomQueue(queue.Queue):
         self.last_frame = frame
 
     def get(self, block: bool = True, timeout: float | None = None) -> Any:
-        if not self.empty():
-            return super().get(block, timeout)
-        return self.last_frame  # キューが空なら最新フレームを返す
+        try:
+            return super().get_nowait()
+        except queue.Empty:
+            return self.last_frame  # キューが空なら最新フレームを返す
 
 
 class Camera:
@@ -174,10 +175,12 @@ class Camera:
         self.capture_size = (1280, 720)
         self.capture_dir = "Captures"
         self.frame_queue: CustomQueue = CustomQueue()
+        self.thread: threading.Thread | None = None
+        self._stop_event = threading.Event()
 
     def openCamera(self, cameraId: int) -> None:
         self.frame_queue = CustomQueue()
-        if self.camera is not None and self.camera.isOpened():
+        if self.camera is not None or (self.thread is not None and self.thread.is_alive()):
             logger.debug("Camera is already opened")
             self.destroy()
 
@@ -284,42 +287,44 @@ class Camera:
             logger.error(f"Capture Failed :{e}")
 
     def destroy(self) -> None:
-        if self.camera is not None and self.camera.isOpened():
-            self.camera.release()
+        self.camera_thread_stop()
+        if self.camera is not None:
+            if self.camera.isOpened():
+                self.camera.release()
             self.camera = None
-
-            self.camera_thread_stop()
             logger.debug("Camera destroyed")
 
     def camera_thread_start(self) -> None:
         if self.camera is None:
             logger.error("Camera is not opened")
             return
+        self.camera_thread_stop()
+        self._stop_event.clear()
         logger.debug("Camera thread starting")
-        self.thread = threading.Thread(target=self.camera_update, name="CameraThread")
+        self.thread = threading.Thread(
+            target=self.camera_update, name="CameraThread", daemon=True
+        )
         self.thread.start()
 
     def camera_thread_stop(self) -> None:
-        if self.camera is None:
-            logger.error("Camera is not opened")
-            return
-        logger.debug("Camera thread stopping")
-        self.thread.join()
-        self.camera.release()
-        self.camera = None
-        logger.debug("Camera thread stopped")
+        self._stop_event.set()
+        if self.thread is not None and self.thread.is_alive():
+            logger.debug("Camera thread stopping")
+            self.thread.join(timeout=5.0)
+            logger.debug("Camera thread stopped")
+        self.thread = None
 
     def camera_update(self) -> None:
-        if self.camera is None:
+        cam = self.camera
+        if cam is None:
             logger.error("Camera is not opened")
             return
         logger.debug("Camera update thread started")
-        while self.camera.isOpened():
-            _, frame = self.camera.read()
-            self.frame_queue.put(frame)
-            sleep(1 / self.fps)
-            if self.camera is None:
-                break
+        while not self._stop_event.is_set() and cam.isOpened():
+            ret, frame = cam.read()
+            if ret and frame is not None:
+                self.frame_queue.put(frame)
+            self._stop_event.wait(1 / max(1, int(self.fps)))
 
 
 # カメラの読み込み処理をマルチプロセス化する
