@@ -19,6 +19,8 @@
 - Linux/macOS環境でのログフォルダ作成パスおよび `get_pokestatistics.py` の JSON 読み込みを修正 (#61, #62)
 - 範囲キャプチャ・色取得・スティック操作・`ControllerGUI` の座標計算およびmacOSボタン文字色を修正 (#63, #37)
 - シリアル通信 (`Sender.py`) の `portName` 指定時ボーレート反映やログ出力を修正 (#64)
+- セキュリティ対策（`Keyboard.py` の `eval()` 排除、`settings.ini` / `discord.yml` のパーミッション見直し、`subprocess` の `shell=True` 廃止、HTTP タイムアウト追加）
+- 脆弱性対策のため依存パッケージを更新（`pillow`, `requests`, `urllib3`, `certifi`, `idna`, `pygments`, `mako`）
 
 ### 2025/3/29 ver3.1.0公開
 主な変更点
