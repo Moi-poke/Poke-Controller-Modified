@@ -594,13 +594,17 @@ class ImageProcPythonCommand(PythonCommand):
         show_position=True,
         show_only_true_rect=True,
         ms=2000,
-        crop=[],
+        crop=None,
         mask_path=None,
     ):
+        if crop is None:
+            crop = []
         src = self.camera.readFrame()
         src = cv2.cvtColor(src, cv2.COLOR_BGR2GRAY) if use_gray else src
 
+        offset_x, offset_y = 0, 0
         if len(crop) == 4:
+            offset_x, offset_y = crop[0], crop[1]
             src = src[crop[1] : crop[3], crop[0] : crop[2]]
 
         template = cv2.imread(
@@ -609,7 +613,7 @@ class ImageProcPythonCommand(PythonCommand):
         )
 
         # mask用画像読み込み
-        if mask_path == None:
+        if mask_path is None:
             mask = None
             method = cv2.TM_CCOEFF_NORMED
         else:
@@ -618,13 +622,16 @@ class ImageProcPythonCommand(PythonCommand):
 
         w, h = template.shape[1], template.shape[0]
 
-        res = cv2.matchTemplate(src, template, method, mask)
+        if mask is None:
+            res = cv2.matchTemplate(src, template, method)
+        else:
+            res = cv2.matchTemplate(src, template, method, mask=mask)
         _, max_val, _, max_loc = cv2.minMaxLoc(res)
 
         if show_value:
             print(template_path + " ZNCC value: " + str(max_val))
 
-        top_left = max_loc
+        top_left = (max_loc[0] + offset_x, max_loc[1] + offset_y)
         bottom_right = (top_left[0] + w + 1, top_left[1] + h + 1)
         tag = str(time.perf_counter()) + str(random.random())
         if max_val >= threshold:
@@ -654,12 +661,16 @@ class ImageProcPythonCommand(PythonCommand):
         show_position=True,
         show_only_true_rect=True,
         ms=2000,
-        crop=[],
+        crop=None,
     ):
+        if crop is None:
+            crop = []
         src = self.camera.readFrame()
         src = cv2.cvtColor(src, cv2.COLOR_BGR2GRAY) if use_gray else src
 
+        offset_x, offset_y = 0, 0
         if len(crop) == 4:
+            offset_x, offset_y = crop[0], crop[1]
             src = src[crop[1] : crop[3], crop[0] : crop[2]]
 
         max_val_list = []
@@ -678,7 +689,7 @@ class ImageProcPythonCommand(PythonCommand):
             if show_value:
                 print(template_path + " ZNCC value: " + str(max_val))
 
-            top_left = max_loc
+            top_left = (max_loc[0] + offset_x, max_loc[1] + offset_y)
             bottom_right = (top_left[0] + w + 1, top_left[1] + h + 1)
             tag = str(time.perf_counter()) + str(random.random())
             max_val_list.append(max_val)
