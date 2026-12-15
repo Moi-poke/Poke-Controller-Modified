@@ -312,8 +312,7 @@ class KeyPress:
 
     def input(self, btns, ifPrint=True):
         self._pushing = dict(self.format.format)
-        if not isinstance(btns, list):
-            btns = [btns]
+        btns = btns.copy() if isinstance(btns, list) else [btns]
 
         for btn in self.holdButton:
             if not btn in btns:
@@ -352,13 +351,13 @@ class KeyPress:
         self.ser.writeRow(self.format.convert2str())
 
     def hold(self, btns):
-        if not isinstance(btns, list):
-            btns = [btns]
+        btns = btns.copy() if isinstance(btns, list) else [btns]
 
         for btn in btns:
             if btn in self.holdButton:
-                print('Warning: ' + btn.name + ' is already in holding state')
-                self._logger.warning(f"Warning: {btn.name} is already in holding state")
+                btn_name = getattr(btn, "name", str(btn))
+                print('Warning: ' + btn_name + ' is already in holding state')
+                self._logger.warning(f"Warning: {btn_name} is already in holding state")
                 return
 
             self.holdButton.append(btn)
