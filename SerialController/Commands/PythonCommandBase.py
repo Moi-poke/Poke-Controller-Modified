@@ -261,15 +261,13 @@ class PythonCommand(CommandBase.Command):
         without_image = True
         try:
             if name:
-                self.Discord.send_message(
+                return self.Discord.send_message(
                     index=index, content=content, name=name, without_image=without_image
                 )
             else:
-                self.Discord.send_message(
+                return self.Discord.send_message(
                     index=index, content=content, without_image=without_image
                 )
-
-            return True
         except Exception as e:
             logger.error(f"Failed to send Discord text notification: {str(e)}")
             print(traceback.format_exc())
@@ -800,10 +798,11 @@ class ImageProcPythonCommand(PythonCommand):
         """
         try:
             if name:
-                self.Discord.send_message(index=index, content=content, name=name)
+                return self.Discord.send_message(
+                    index=index, content=content, name=name
+                )
             else:
-                self.Discord.send_message(index=index, content=content)
-            return True
+                return self.Discord.send_message(index=index, content=content)
         except Exception:
             logger.error("Failed to send Discord image notification.")
             print(traceback.format_exc())

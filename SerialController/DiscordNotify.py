@@ -44,14 +44,16 @@ class Discord_Notify:
         self.config_file = config_file
         self.webhooks = self.load_config()
 
-    def camera_to_byte(self) -> bytes:
+    def camera_to_byte(self) -> bytes | None:
         """
         カメラの画像をbyte形式に変換
 
         Returns:
-            bytes: 画像データ（PNG形式）
+            bytes | None: 画像データ（PNG形式）。フレーム取得不可時はNone
         """
         image_bgr = self.camera.readFrame()
+        if image_bgr is None:
+            return None
         image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
         image = Image.fromarray(image_rgb)
         png = io.BytesIO()
@@ -70,7 +72,7 @@ class Discord_Notify:
         """
         try:
             with open(self.config_file, "r", encoding="utf-8") as f:
-                config = yaml.safe_load(f)
+                config = yaml.safe_load(f) or {}
             return list(config.get("webhooks", []))  # Webhooksのリストを返す
         except FileNotFoundError:
             return []  # 設定ファイルが見つからない場合、空のリストを返す
@@ -138,7 +140,7 @@ class Discord_Notify:
         content: str,
         name: str | None = None,
         without_image: bool = False,
-    ) -> None:
+    ) -> bool:
         """
         Discordにメッセージを送信
 
@@ -149,7 +151,7 @@ class Discord_Notify:
             without_image (bool): キャプチャ画像を送信するか
 
         Returns:
-            None
+            bool: 送信成功時はTrue、失敗時はFalse
         """
         if name is not None:
             found_index = -1
@@ -157,33 +159,34 @@ class Discord_Notify:
                 if webhook["name"] == name:
                     found_index = idx
                     break
+            if found_index == -1:
+                print("指定された送信元名前が見つかりません。")
+                return False
             # nameが見つかった場合はそのインデックスを優先
-            index = found_index if found_index != -1 else index
+            index = found_index
 
         if isinstance(index, int) and 0 <= index < len(self.webhooks):
             url = self.get_webhook_url(index)
             if url is None:
                 print("指定された送信元名前が見つかりません。")
-                return
-            if not without_image:
-                files = (
-                    {"file": ("image.png", self.camera_to_byte(), "image/png")}
-                    if self.use_camera
-                    else {}
-                )
-            else:
-                files = {}
+                return False
+            files = {}
+            if not without_image and self.use_camera:
+                image_bytes = self.camera_to_byte()
+                if image_bytes is not None:
+                    files = {"file": ("image.png", image_bytes, "image/png")}
             data = {"content": content}
             response = requests.post(url, data=data, files=files)
             status_code = response.status_code
             if 200 <= status_code < 300:
                 print(f"{self.webhooks[index]['name']}にメッセージを送信しました。")
+                return True
             else:
                 print(f"エラーが発生しました: {status_code}")
-        elif name is not None and found_index == -1:
-            print("指定された送信元名前が見つかりません。")
+                return False
         else:
             print("Webhook URLが選択されていません。")
+            return False
 
     @deprecated(reason="Use send_message instead")
     def send_text(self, notification_message: str, token: str = "token") -> None:
@@ -294,10 +297,21 @@ class WebhookGUI:
         Returns:
             None
         """
+        if (
+            not self.webhook.webhooks
+            or self.selected_webhook.get() not in self.webhook_options
+        ):
+            messagebox.showwarning("警告", "Webhookが選択されていません。")
+            return
         selected_index = self.webhook_options.index(self.selected_webhook.get())
         content = "こんにちは、Discord！"
-        self.webhook.send_message(selected_index, content)
-        messagebox.showinfo("成功", "メッセージが送信されました！")
+        try:
+            if self.webhook.send_message(selected_index, content):
+                messagebox.showinfo("成功", "メッセージが送信されました！")
+            else:
+                messagebox.showerror("エラー", "メッセージの送信に失敗しました。")
+        except Exception as e:
+            messagebox.showerror("エラー", f"メッセージの送信に失敗しました: {e}")
 
     def add_webhook(self) -> None:
         """
@@ -315,6 +329,12 @@ class WebhookGUI:
         """
         Webhookを更新
         """
+        if (
+            not self.webhook.webhooks
+            or self.selected_webhook.get() not in self.webhook_options
+        ):
+            messagebox.showwarning("警告", "Webhookが選択されていません。")
+            return
         selected_index = self.webhook_options.index(self.selected_webhook.get())
         name = simpledialog.askstring("Webhookの名前", "新しい名前を入力してください:")
         url = simpledialog.askstring("WebhookのURL", "新しいURLを入力してください:")
@@ -326,6 +346,12 @@ class WebhookGUI:
         """
         Webhookを削除
         """
+        if (
+            not self.webhook.webhooks
+            or self.selected_webhook.get() not in self.webhook_options
+        ):
+            messagebox.showwarning("警告", "Webhookが選択されていません。")
+            return
         selected_index = self.webhook_options.index(self.selected_webhook.get())
 
         # 削除確認ダイアログを表示
