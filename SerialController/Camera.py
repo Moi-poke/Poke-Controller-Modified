@@ -252,9 +252,15 @@ class Camera:
         else:
             filename = filename + ".png"
 
-        image_bgr = self.readFrame()
-        if image_bgr is None:
-            return
+        if img is not None:
+            image_bgr = img
+        else:
+            image_bgr = self.readFrame()
+            if image_bgr is None:
+                print("Capture Failed")
+                logger.error("Capture Failed: frame is None")
+                return
+
         if crop is None:
             image = image_bgr
         elif crop == 1 or crop == "1":
@@ -264,24 +270,22 @@ class Camera:
                 crop_ax[1] : crop_ax[1] + crop_ax[3],
                 crop_ax[0] : crop_ax[0] + crop_ax[2],
             ]
-        elif img is not None:
-            image = img
         else:
             image = image_bgr
 
         save_path = _get_save_filespec(filename)
-
-        if not os.path.exists(os.path.dirname(save_path)) or not os.path.isdir(
-            os.path.dirname(save_path)
-        ):
-            # 保存先ディレクトリが存在しないか、同名のファイルが存在する場合（existsはファイルとフォルダを区別しない）
-            os.makedirs(os.path.dirname(save_path))
+        save_dir = os.path.dirname(save_path)
+        if save_dir and not os.path.isdir(save_dir):
+            os.makedirs(save_dir, exist_ok=True)
             logger.debug("Created Capture folder")
 
         try:
-            imwrite(save_path, image)
-            logger.debug(f"Capture succeeded: {save_path}")
-            print("capture succeeded: " + save_path)
+            if imwrite(save_path, image):
+                logger.debug(f"Capture succeeded: {save_path}")
+                print("capture succeeded: " + save_path)
+            else:
+                print("Capture Failed")
+                logger.error(f"Capture Failed: {save_path}")
         except cv2.error as e:
             print("Capture Failed")
             logger.error(f"Capture Failed :{e}")
@@ -423,33 +427,37 @@ class CameraQueue:
         else:
             filename = filename + ".png"
 
+        source_img = img if img is not None else self.image_bgr
+        if source_img is None:
+            print("Capture Failed")
+            logger.error("Capture Failed: frame is None")
+            return
+
         if crop is None:
-            image = self.image_bgr
+            image = source_img
         elif crop == 1 or crop == "1":
-            image = self.image_bgr[crop_ax[1] : crop_ax[3], crop_ax[0] : crop_ax[2]]
+            image = source_img[crop_ax[1] : crop_ax[3], crop_ax[0] : crop_ax[2]]
         elif crop == 2 or crop == "2":
-            image = self.image_bgr[
+            image = source_img[
                 crop_ax[1] : crop_ax[1] + crop_ax[3],
                 crop_ax[0] : crop_ax[0] + crop_ax[2],
             ]
-        elif img is not None:
-            image = img
         else:
-            image = self.image_bgr
+            image = source_img
 
         save_path = _get_save_filespec(filename)
-
-        if not os.path.exists(os.path.dirname(save_path)) or not os.path.isdir(
-            os.path.dirname(save_path)
-        ):
-            # 保存先ディレクトリが存在しないか、同名のファイルが存在する場合（existsはファイルとフォルダを区別しない）
-            os.makedirs(os.path.dirname(save_path))
+        save_dir = os.path.dirname(save_path)
+        if save_dir and not os.path.isdir(save_dir):
+            os.makedirs(save_dir, exist_ok=True)
             logger.debug("Created Capture folder")
 
         try:
-            imwrite(save_path, image)
-            logger.debug(f"Capture succeeded: {save_path}")
-            print("capture succeeded: " + save_path)
+            if imwrite(save_path, image):
+                logger.debug(f"Capture succeeded: {save_path}")
+                print("capture succeeded: " + save_path)
+            else:
+                print("Capture Failed")
+                logger.error(f"Capture Failed: {save_path}")
         except cv2.error as e:
             print("Capture Failed")
             logger.error(f"Capture Failed :{e}")
