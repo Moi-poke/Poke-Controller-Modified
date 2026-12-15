@@ -40,7 +40,7 @@ def get_rank_match_result():
                                      data=data)
             print("完了。保存中…", end="")
             data_ = response.json()
-            with open(path, 'w') as outfile:
+            with open(path, 'w', encoding="utf-8") as outfile:
                 json.dump(data_, outfile, indent=4)
             print("完了。")
         except:
@@ -48,12 +48,12 @@ def get_rank_match_result():
             print("Error: レスポンスが得られませんでした。")
             if os.path.exists(path):
                 print("過去にDLしたデータを利用してデータ取得を試みます。")
-                with open(path, "r") as json_file:
-                    data_ = json.load(json_file, encoding="utf-8")
+                with open(path, "r", encoding="utf-8") as json_file:
+                    data_ = json.load(json_file)
     else:
         print("過去にDLしたランクマッチのデータを利用します。")
-        with open(path, "r") as json_file:
-            data_ = json.load(json_file, encoding="utf-8")
+        with open(path, "r", encoding="utf-8") as json_file:
+            data_ = json.load(json_file)
     return data_
 
 
@@ -83,7 +83,10 @@ class GetFromHomeGUI:
         self.rank_match_result_dic = get_rank_match_result()
         self.poke_data = None
 
-        self.season_list = list(self.rank_match_result_dic['list'].keys())[::-1]
+        if self.rank_match_result_dic and 'list' in self.rank_match_result_dic:
+            self.season_list = list(self.rank_match_result_dic['list'].keys())[::-1]
+        else:
+            self.season_list = []
         self.rule_list = ["シングル", "ダブル"]
 
         self.columns = ('図鑑番号', '種類', 'フォルム名', 'タイプ1', 'タイプ2', 'フォルム(番号)')
@@ -116,7 +119,10 @@ class GetFromHomeGUI:
 
         self.season_cb = ttk.Combobox(self.select_RaB, textvariable=self.season, values=self.season_list, width=30,
                                       state="readonly")
-        self.season_cb.current(self.season_cb['values'].index(self.season.get()))
+        if self.season.get() in self.season_cb['values']:
+            self.season_cb.current(self.season_cb['values'].index(self.season.get()))
+        elif self.season_list:
+            self.season_cb.current(0)
         self.isSingle_cb = ttk.Combobox(self.select_RaB, textvariable=self.isSingle, values=self.rule_list, width=80,
                                         state="readonly")
         self.season_cb.bind("<<ComboboxSelected>>", self.bindGetRankDataPokeData)
@@ -260,6 +266,12 @@ class GetFromHomeGUI:
         self.getPokeDetail()
 
     def getRankPokeData(self, *event):
+        if not self.rank_match_result_dic or 'list' not in self.rank_match_result_dic:
+            self.poke_data = None
+            return
+        if self.season.get() not in self.rank_match_result_dic['list']:
+            self.poke_data = None
+            return
         if self.isSingle.get() == "シングル":
             isSingle = 1
         else:
@@ -274,8 +286,8 @@ class GetFromHomeGUI:
         self.poke_data = poke_w
 
     def setPokemons(self):
-        f = open('db/pokedex.json', 'r', encoding="utf-8")
-        json_data = json.load(f)
+        with open('db/pokedex.json', 'r', encoding="utf-8") as f:
+            json_data = json.load(f)
         df = pd.read_csv('db/poke_form_name.csv', dtype=str)
         df = df.fillna(" ")
 
@@ -389,19 +401,19 @@ class GetFromHomeGUI:
                     print("{}/5 完了".format(i))
                     poke_dic.update(_)
                 print("保存中…", end="")
-                with open(path, 'w') as outfile:
+                with open(path, 'w', encoding="utf-8") as outfile:
                     json.dump(poke_dic, outfile, indent=4)
                 print("完了。")
             except:
                 print("Error: レスポンスが得られませんでした。")
                 if os.path.exists(path):
                     print("過去にDLしたデータを利用します。")
-                    with open(path, "r") as json_file:
-                        poke_dic = json.load(json_file, encoding="utf-8")
+                    with open(path, "r", encoding="utf-8") as json_file:
+                        poke_dic = json.load(json_file)
         else:
             print("過去にDLしたデータを利用します。")
-            with open(path, "r") as json_file:
-                poke_dic = json.load(json_file, encoding="utf-8")
+            with open(path, "r", encoding="utf-8") as json_file:
+                poke_dic = json.load(json_file)
 
         return poke_dic
 
