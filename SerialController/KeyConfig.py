@@ -262,6 +262,9 @@ class PokeKeycon:
     def onFocusInController(self, var, button_name):
         # enable Keyboard as controller
         # print(event, var)
+        if self.listener is not None:
+            self.listener.stop()
+            self.listener = None
         self.listener = Listener(
             on_press=lambda ev: self.on_press(ev, var=var),
             on_release=lambda ev: self.on_release(ev, var=var, button_name=button_name))
@@ -269,8 +272,9 @@ class PokeKeycon:
         self._logger.debug("Activate key config window")
 
     def onFocusOutController(self, event):
-        self.listener.stop()
-        self.listener = None
+        if self.listener is not None:
+            self.listener.stop()
+            self.listener = None
 
     def on_press(self, key, var):
         try:
@@ -339,16 +343,19 @@ class PokeKeycon:
             self.setting.write(file)
 
     def apply_setting(self):
-        with open(self.SETTING_PATH, 'w', encoding='utf-8') as file:
-            self._logger.debug("Apply key setting")
-            self.setting.write(file)
+        if os.path.isfile(self.SETTING_PATH):
+            self.setting.read(self.SETTING_PATH, encoding='utf-8')
+        self._logger.debug("Apply key setting")
+        self.save_config()
         if self.listener is not None:
             self.listener.stop()
+            self.listener = None
 
     def close(self):
         self.kc.withdraw()
         if self.listener is not None:
             self.listener.stop()
+            self.listener = None
 
     def bind(self, event, func):
         self.kc.bind(event, func)
@@ -363,6 +370,7 @@ class PokeKeycon:
     def destroy(self):
         if self.listener is not None:
             self.listener.stop()
+            self.listener = None
         self.kc.destroy()
 
 

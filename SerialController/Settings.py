@@ -107,6 +107,7 @@ class GuiSettings:
 
     def save(self, path=None):
         # Some preparations are needed because tkinter related objects are not serializable.
+        self.load()
 
         self.setting['General Setting'] = {
             'camera_id': self.camera_id.get(),
