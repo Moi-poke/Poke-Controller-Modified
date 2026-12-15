@@ -57,12 +57,11 @@ class PythonCommand(CommandBase.Command):
         pass
 
     def do_safe(self, ser):
-        self.__post_init__()
-
         if self.keys is None:
             self.keys = KeyPress(ser)
 
         try:
+            self.__post_init__()
             if self.alive:
                 self.do()
                 self.finish()
@@ -78,9 +77,14 @@ class PythonCommand(CommandBase.Command):
             print(traceback.format_exc(limit=self.traceback_limit))
             logger.error(traceback.format_exc(limit=self.traceback_limit))
             print("--------------------------------")
-            self.finish()
-            self.keys.end()
             self.alive = False
+            if self.keys is not None:
+                self.keys.end()
+                self.keys = None
+            self.thread = None
+            if self.postProcess is not None:
+                self.postProcess()
+                self.postProcess = None
 
     def start(self, ser, postProcess=None):
         self.alive = True
@@ -147,8 +151,9 @@ class PythonCommand(CommandBase.Command):
 
     def checkIfAlive(self):
         if not self.alive:
-            self.keys.end()
-            self.keys = None
+            if self.keys is not None:
+                self.keys.end()
+                self.keys = None
             self.thread = None
 
             if self.postProcess is not None:
