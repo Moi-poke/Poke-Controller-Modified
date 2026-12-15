@@ -163,7 +163,7 @@ class CustomQueue(queue.Queue):
 
     def get(self, block: bool = True, timeout: float | None = None) -> Any:
         try:
-            return super().get_nowait()
+            return super().get(block=False)
         except queue.Empty:
             return self.last_frame  # キューが空なら最新フレームを返す
 
