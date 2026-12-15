@@ -6,6 +6,20 @@
 
 ## 変更点
 
+### 2026/12/15 ver3.1.4公開
+主な修正点
+- メニューバーの「終了」からアプリが終了しない問題を修正 (#52)
+- カメラスレッドの停止処理および `saveCapture()` の `img` 引数・保存結果判定を修正 (#53, #54)
+- 画像認識 (`isContainTemplate` / `isContainTemplate_max`) のマスク引数と `crop` 指定時の検出枠位置を修正 (#55)
+- `hold()` 中のリスト形式 `press()` によるホールド解除および `Direction` 重複ホールド時のエラーを修正 (#56)
+- キーコンフィグ設定がアプリ終了時・ポート再接続時に上書き消去される問題を修正 (#57)
+- コマンド実行中の例外発生時のクリーンアップ処理 (`do_safe`) を修正 (#58)
+- Discord通知の `name` 未一致時の誤送信、空設定・削除後のGUIクラッシュ等を修正 (#59)
+- カメラ一覧初期化・Linux環境判定・FPS反映・macOSのカメラ個数取得を修正 (#60, #36)
+- Linux/macOS環境でのログフォルダ作成パスおよび `get_pokestatistics.py` の JSON 読み込みを修正 (#61, #62)
+- 範囲キャプチャ・色取得・スティック操作・`ControllerGUI` の座標計算およびmacOSボタン文字色を修正 (#63, #37)
+- シリアル通信 (`Sender.py`) の `portName` 指定時ボーレート反映やログ出力を修正 (#64)
+
 ### 2025/3/29 ver3.1.0公開
 主な変更点
 - uvを利用したパッケージ管理方式を採用
@@ -82,6 +96,7 @@ Poke-Controller-Modified-master\Poke-Controller-Modified-master> python .\Serial
 
   現状は以下の機能のみ
   - LINE連携機能のToken確認\
+    ※LINE Notify は 2025/3/31 をもってサービスが終了しています。現在はメニューバーの「Discord通知の設定」から利用できる Discord 連携機能をご利用ください。\
     Python Commandの関数にLine通知コマンドを追加しています。その設定がちゃんとできているかの確認です\
     **Usage**
     - LINE Notifyより通知用のTokenを取得 Tokenをline_token.iniの`paste_your_token_here`部分に貼り付け テキスト通知をしたいときは
