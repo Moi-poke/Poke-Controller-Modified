@@ -5,6 +5,8 @@ from typing import Any
 import cv2
 import os
 import platform
+import queue
+import threading
 import time
 import tkinter as tk
 from tkinter.scrolledtext import ScrolledText
@@ -95,6 +97,9 @@ class CaptureArea(tk.Canvas):
         self._lmag = None
         self._rangle = None
         self._rmag = None
+        self._last_frame_seq = -1
+        self._showing_disabled = True
+        self._rect_queue: queue.SimpleQueue = queue.SimpleQueue()
 
         self.stick_handler = StreamHandler()
         self.stick_logging_level = DEBUG
@@ -258,6 +263,7 @@ class CaptureArea(tk.Canvas):
         self.show_width = int(show_width)
         self.show_height = int(show_height)
         self.show_size = (self.show_width, self.show_height)
+        self._last_frame_seq = -1
         self.config(width=self.show_width, height=self.show_height)
         print("Show size set to {0} x {1}".format(self.show_width, self.show_height))
         logger.info(
@@ -529,31 +535,75 @@ class CaptureArea(tk.Canvas):
         self.capture()
 
     def capture(self):
-        if self.is_show_var.get():
-            image_bgr = self.camera.readFrame()
-        else:
+        self._drain_rect_queue()
+
+        if not self.is_show_var.get():
             self.after(self.next_frames, self.capture)
             return
 
-        if image_bgr is not None:
-            image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
-            image_pil = Image.fromarray(image_rgb).resize(self.show_size)
-            image_tk = ImageTk.PhotoImage(image_pil)
+        if hasattr(self.camera, "isOpened") and not self.camera.isOpened():
+            if not self._showing_disabled:
+                self.im = self.disabled_tk
+                self.itemconfig(self.im_, image=self.disabled_tk)
+                self._showing_disabled = True
+                self._last_frame_seq = -1
+            self.after(self.next_frames, self.capture)
+            return
 
-            self.im = image_tk
-            # self.configure( image=image_tk)
-            self.itemconfig(self.im_, image=image_tk)
+        if hasattr(self.camera, "readFrameWithSeq"):
+            seq, image_bgr = self.camera.readFrameWithSeq(self._last_frame_seq)
+            if seq == self._last_frame_seq and not self._showing_disabled:
+                self.after(self.next_frames, self.capture)
+                return
         else:
+            seq = -1
+            image_bgr = self.camera.readFrame()
+
+        if image_bgr is not None:
+            self._last_frame_seq = seq
+            if (image_bgr.shape[1], image_bgr.shape[0]) != self.show_size:
+                image_bgr = cv2.resize(
+                    image_bgr, self.show_size, interpolation=cv2.INTER_LINEAR
+                )
+            image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
+            image_pil = Image.fromarray(image_rgb)
+
+            if (
+                not self._showing_disabled
+                and isinstance(self.im, ImageTk.PhotoImage)
+                and (self.im.width(), self.im.height()) == self.show_size
+            ):
+                self.im.paste(image_pil)
+            else:
+                image_tk = ImageTk.PhotoImage(image_pil)
+                self.im = image_tk
+                self.itemconfig(self.im_, image=image_tk)
+            self._showing_disabled = False
+        elif not self._showing_disabled:
             self.im = self.disabled_tk
-            # self.configure(image=self.disabled_tk)
             self.itemconfig(self.im_, image=self.disabled_tk)
+            self._showing_disabled = True
 
         self.after(self.next_frames, self.capture)
 
     def saveCapture(self):
         self.camera.saveCapture()
 
+    def _drain_rect_queue(self):
+        while not self._rect_queue.empty():
+            try:
+                rect_args = self._rect_queue.get_nowait()
+            except queue.Empty:
+                break
+            self._draw_img_rect(*rect_args)
+
     def ImgRect(self, x1, y1, x2, y2, outline, tag, ms):
+        if threading.current_thread() is threading.main_thread():
+            self._draw_img_rect(x1, y1, x2, y2, outline, tag, ms)
+        else:
+            self._rect_queue.put((x1, y1, x2, y2, outline, tag, ms))
+
+    def _draw_img_rect(self, x1, y1, x2, y2, outline, tag, ms):
         ratio_x = float(self.show_size[0] / self.camera.capture_size[0])
         ratio_y = float(self.show_size[1] / self.camera.capture_size[1])
         self.create_rectangle(
