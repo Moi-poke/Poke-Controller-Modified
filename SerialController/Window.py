@@ -12,7 +12,7 @@ import subprocess
 import platform
 from loguru import logger
 import queue
-# import threading
+import threading
 
 from pygubu.widgets.scrollbarhelper import ScrollbarHelper
 
@@ -59,6 +59,10 @@ class PokeControllerApp:
         self.poke_treeview = None
         self.keyPress = None
         self.keyboard = None
+        self.mcu_cur_command = None
+        self.py_cur_command = None
+        self.cur_command = None
+        self._ui_callback_queue: queue.SimpleQueue = queue.SimpleQueue()
 
         self.camera_dic: dict | None = None
 
@@ -655,28 +659,22 @@ class PokeControllerApp:
         self.mcu_cb.current(0)
 
     def assignCommand(self) -> None:
-        # 選択されているコマンドを取得する
-        self.mcu_cur_command = self.mcu_classes[
-            self.mcu_cb.current()
-        ]()  # MCUコマンドについて
-
-        # pythonコマンドは画像認識を使うかどうかで分岐している
-        cmd_class = self.py_classes[self.py_cb.current()]
-        if issubclass(cmd_class, PythonCommandBase.ImageProcPythonCommand):
-            try:  # 画像認識の際に認識位置を表示する引数追加。互換性のため従来のはexceptに。
-                self.py_cur_command = cmd_class(self.camera, self.preview)
-            except TypeError:
-                self.py_cur_command = cmd_class(self.camera)
-            except Exception as e:
-                logger.warning(f"Old Command Style: {e}")
-                self.py_cur_command = cmd_class(self.camera)
-
-        else:
-            self.py_cur_command = cmd_class()
-
+        # 選択されているタブのコマンドのみインスタンス化する
         if self.Command_nb.index(self.Command_nb.select()) == 0:  # type: ignore
+            cmd_class = self.py_classes[self.py_cb.current()]
+            if issubclass(cmd_class, PythonCommandBase.ImageProcPythonCommand):
+                try:  # 画像認識の際に認識位置を表示する引数追加。互換性のため従来のはexceptに。
+                    self.py_cur_command = cmd_class(self.camera, self.preview)
+                except TypeError:
+                    self.py_cur_command = cmd_class(self.camera)
+                except Exception as e:
+                    logger.warning(f"Old Command Style: {e}")
+                    self.py_cur_command = cmd_class(self.camera)
+            else:
+                self.py_cur_command = cmd_class()
             self.cur_command = self.py_cur_command
         else:
+            self.mcu_cur_command = self.mcu_classes[self.mcu_cb.current()]()
             self.cur_command = self.mcu_cur_command
 
     def reloadCommands(self) -> None:
@@ -719,11 +717,17 @@ class PokeControllerApp:
         self.startButton["state"] = "disabled"
         self.cur_command.end(self.ser)
 
-    def stopPlayPost(self) -> None:
+    def _stopPlayPost_main(self) -> None:
         self.startButton["text"] = "Start"
         self.startButton["command"] = self.startPlay
         self.startButton["state"] = "normal"
         self.reloadCommandButton["state"] = "normal"
+
+    def stopPlayPost(self) -> None:
+        if threading.current_thread() is threading.main_thread():
+            self._stopPlayPost_main()
+        else:
+            self._ui_callback_queue.put(self._stopPlayPost_main)
 
     def run(self) -> None:
         logger.debug("Start Poke-Controller")
@@ -787,19 +791,25 @@ class PokeControllerApp:
             self.stopPlay()
 
     def display_text(self) -> None:
-        batch = ""
+        while not self._ui_callback_queue.empty():
+            try:
+                cb = self._ui_callback_queue.get_nowait()
+            except queue.Empty:
+                break
+            cb()
+
+        messages: list[str] = []
         num = 0
         while not text_queue.empty() and num <= 64:
-            message = text_queue.get()
-            batch += message
+            messages.append(text_queue.get())
             num += 1
 
-        if batch:
+        if messages:
+            batch = "".join(messages)
             self.logArea.configure(state="normal")
             self.logArea.insert("end", batch)
             self.logArea.see("end")
             self.logArea.configure(state="disabled")
-            self.logArea.update_idletasks()
 
         self.logArea.after(1000 // 60, self.display_text)
 
