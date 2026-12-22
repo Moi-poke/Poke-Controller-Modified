@@ -628,7 +628,10 @@ class CaptureArea(tk.Canvas):
         self._drain_rect_queue()
 
         is_show = bool(self.is_show_var.get())
+        was_show = self._is_show_cached
         self._is_show_cached = is_show
+        if is_show and not was_show:
+            self._prep_wake.set()
         if not is_show:
             self.after(self.next_frames, self.capture)
             return

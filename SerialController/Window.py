@@ -928,6 +928,11 @@ class PokeControllerApp:
     def exit(self) -> None:
         ret = tkmsg.askyesno("確認", "Poke Controllerを終了しますか？")
         if ret:
+            if self.cur_command is not None and (
+                self.startButton["text"] == "Stop"
+                or getattr(self.cur_command, "alive", False)
+            ):
+                self.cur_command.end(self.ser)
             if self.ser.isOpened():
                 self.ser.closeSerial()
                 print("Serial disconnected")

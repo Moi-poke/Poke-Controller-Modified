@@ -267,7 +267,7 @@ class PythonCommand(CommandBase.Command):
         resume_ev = getattr(self, "_resume_event", None)
         if resume_ev is not None:
             resume_ev.set()
-        self.end(self.keys.ser)
+        self.checkIfAlive()
 
     # press button at duration times(s)
     def press(self, buttons, duration=0.1, wait=0.1):

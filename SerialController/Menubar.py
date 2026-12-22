@@ -123,7 +123,7 @@ class PokeController_Menubar(tk.Menu):
 
     def exit(self) -> None:
         logger.debug("Close Menubar")
-        self.master.exit()
+        self.app.exit()
 
 
 if __name__ == "__main__":
