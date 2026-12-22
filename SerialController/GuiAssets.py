@@ -705,43 +705,43 @@ class ControllerGUI:
 
         # ABXY
         tk.Button(
-            abxy_frame, text="A", command=lambda: UnitCommand.A().start(ser)
+            abxy_frame, text="A", command=lambda: UnitCommand.A().start_async(ser)
         ).grid(row=1, column=2)
         tk.Button(
-            abxy_frame, text="B", command=lambda: UnitCommand.B().start(ser)
+            abxy_frame, text="B", command=lambda: UnitCommand.B().start_async(ser)
         ).grid(row=2, column=1)
         tk.Button(
-            abxy_frame, text="X", command=lambda: UnitCommand.X().start(ser)
+            abxy_frame, text="X", command=lambda: UnitCommand.X().start_async(ser)
         ).grid(row=0, column=1)
         tk.Button(
-            abxy_frame, text="Y", command=lambda: UnitCommand.Y().start(ser)
+            abxy_frame, text="Y", command=lambda: UnitCommand.Y().start_async(ser)
         ).grid(row=1, column=0)
         abxy_frame.place(relx=0.2, rely=0.3)
 
         # HAT
         tk.Button(
-            hat_frame, text="UP", command=lambda: UnitCommand.UP().start(ser)
+            hat_frame, text="UP", command=lambda: UnitCommand.UP().start_async(ser)
         ).grid(row=0, column=1)
         tk.Button(
-            hat_frame, text="", command=lambda: UnitCommand.UP_RIGHT().start(ser)
+            hat_frame, text="", command=lambda: UnitCommand.UP_RIGHT().start_async(ser)
         ).grid(row=0, column=2)
         tk.Button(
-            hat_frame, text="RIGHT", command=lambda: UnitCommand.RIGHT().start(ser)
+            hat_frame, text="RIGHT", command=lambda: UnitCommand.RIGHT().start_async(ser)
         ).grid(row=1, column=2)
         tk.Button(
-            hat_frame, text="", command=lambda: UnitCommand.DOWN_RIGHT().start(ser)
+            hat_frame, text="", command=lambda: UnitCommand.DOWN_RIGHT().start_async(ser)
         ).grid(row=2, column=2)
         tk.Button(
-            hat_frame, text="DOWN", command=lambda: UnitCommand.DOWN().start(ser)
+            hat_frame, text="DOWN", command=lambda: UnitCommand.DOWN().start_async(ser)
         ).grid(row=2, column=1)
         tk.Button(
-            hat_frame, text="", command=lambda: UnitCommand.DOWN_LEFT().start(ser)
+            hat_frame, text="", command=lambda: UnitCommand.DOWN_LEFT().start_async(ser)
         ).grid(row=2, column=0)
         tk.Button(
-            hat_frame, text="LEFT", command=lambda: UnitCommand.LEFT().start(ser)
+            hat_frame, text="LEFT", command=lambda: UnitCommand.LEFT().start_async(ser)
         ).grid(row=1, column=0)
         tk.Button(
-            hat_frame, text="", command=lambda: UnitCommand.UP_LEFT().start(ser)
+            hat_frame, text="", command=lambda: UnitCommand.UP_LEFT().start_async(ser)
         ).grid(row=0, column=0)
         hat_frame.place(relx=0.2, rely=0.6)
 
@@ -750,31 +750,31 @@ class ControllerGUI:
             joycon_L_frame,
             text="L",
             width=20,
-            command=lambda: UnitCommand.L().start(ser),
+            command=lambda: UnitCommand.L().start_async(ser),
         ).place(x=30, y=30)
         tk.Button(
             joycon_L_frame,
             text="ZL",
             width=20,
-            command=lambda: UnitCommand.ZL().start(ser),
+            command=lambda: UnitCommand.ZL().start_async(ser),
         ).place(x=30, y=0)
         tk.Button(
             joycon_L_frame,
             text="LCLICK",
             width=7,
-            command=lambda: UnitCommand.LCLICK().start(ser),
+            command=lambda: UnitCommand.LCLICK().start_async(ser),
         ).place(x=120, y=120)
         tk.Button(
             joycon_L_frame,
             text="MINUS",
             width=5,
-            command=lambda: UnitCommand.MINUS().start(ser),
+            command=lambda: UnitCommand.MINUS().start_async(ser),
         ).place(x=220, y=70)
         tk.Button(
             joycon_L_frame,
             text="CAP",
             width=5,
-            command=lambda: UnitCommand.CAPTURE().start(ser),
+            command=lambda: UnitCommand.CAPTURE().start_async(ser),
         ).place(x=200, y=270)
 
         # R side
@@ -782,31 +782,31 @@ class ControllerGUI:
             joycon_R_frame,
             text="R",
             width=20,
-            command=lambda: UnitCommand.R().start(ser),
+            command=lambda: UnitCommand.R().start_async(ser),
         ).place(x=120, y=30)
         tk.Button(
             joycon_R_frame,
             text="ZR",
             width=20,
-            command=lambda: UnitCommand.ZR().start(ser),
+            command=lambda: UnitCommand.ZR().start_async(ser),
         ).place(x=120, y=0)
         tk.Button(
             joycon_R_frame,
             text="RCLICK",
             width=7,
-            command=lambda: UnitCommand.RCLICK().start(ser),
+            command=lambda: UnitCommand.RCLICK().start_async(ser),
         ).place(x=120, y=205)
         tk.Button(
             joycon_R_frame,
             text="PLUS",
             width=5,
-            command=lambda: UnitCommand.PLUS().start(ser),
+            command=lambda: UnitCommand.PLUS().start_async(ser),
         ).place(x=35, y=70)
         tk.Button(
             joycon_R_frame,
             text="HOME",
             width=5,
-            command=lambda: UnitCommand.HOME().start(ser),
+            command=lambda: UnitCommand.HOME().start_async(ser),
         ).place(x=50, y=270)
 
         joycon_L_frame.grid(row=0, column=0)

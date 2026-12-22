@@ -63,6 +63,9 @@ class PokeControllerApp:
         self.py_cur_command = None
         self.cur_command = None
         self._ui_callback_queue: queue.SimpleQueue = queue.SimpleQueue()
+        self._camera_reloading = False
+        self._serial_busy = False
+        self._commands_reloading = False
         self.is_show_fps_monitor = tk.BooleanVar(value=False)
         self._fps_monitor_after_id: str | None = None
 
@@ -86,7 +89,7 @@ class PokeControllerApp:
         self.reloadButton = ttk.Button(self.camera_lf)
         self.reloadButton.config(text="Reload Camera")
         self.reloadButton.grid(column="2", padx="5", row="0", sticky="ew")
-        self.reloadButton.configure(command=self.openCamera)
+        self.reloadButton.configure(command=self.reloadCameraAsync)
         self.separator_1 = ttk.Separator(self.camera_lf)
         self.separator_1.config(orient="vertical")
         self.separator_1.grid(column="3", row="0", sticky="ns")
@@ -421,8 +424,38 @@ class PokeControllerApp:
 
         # logging.debug(f'python version: {sys.version}')
 
+    def _run_on_ui(self, func: Any) -> None:
+        if threading.current_thread() is threading.main_thread():
+            func()
+        else:
+            self._ui_callback_queue.put(func)
+
     def openCamera(self) -> None:
         self.camera.openCamera(self.camera_id.get())
+
+    def reloadCameraAsync(self) -> None:
+        if getattr(self, "_camera_reloading", False):
+            return
+        self._camera_reloading = True
+        cam_id = self.camera_id.get()
+        self.reloadButton["state"] = "disabled"
+
+        def _worker() -> None:
+            try:
+                self.camera.openCamera(cam_id)
+            except Exception as e:
+                logger.error(f"Camera reload failed: {e}")
+            finally:
+
+                def _done() -> None:
+                    self.reloadButton["state"] = "normal"
+                    self._camera_reloading = False
+
+                self._run_on_ui(_done)
+
+        threading.Thread(
+            target=_worker, name="ReloadCameraWorker", daemon=True
+        ).start()
 
     def assignCamera(self, event: Any) -> None:
         if platform.system() != "Linux" and self.camera_dic is not None:
@@ -484,15 +517,25 @@ class PokeControllerApp:
         self.Camera_Name.current(self.camera_id.get())
 
     def saveCapture(self) -> None:
-        self.camera.saveCapture()
+        frame = self.camera.readFrame()
+        if frame is None:
+            print("Capture Failed")
+            logger.error("Capture Failed: frame is None")
+            return
+        threading.Thread(
+            target=self.camera.saveCapture,
+            kwargs={"img": frame},
+            name="SaveCaptureWorker",
+            daemon=True,
+        ).start()
 
     def OpenCaptureDir(self) -> None:
         directory = "Captures"
         logger.debug(f"Open folder: '{directory}'")
         if platform.system() == "Windows":
-            subprocess.call(["explorer", directory])
+            subprocess.Popen(["explorer", directory])
         elif platform.system() == "Darwin":
-            subprocess.run(["open", directory], check=False)
+            subprocess.Popen(["open", directory])
 
     def OpenCommandDir(self) -> None:
         if self.Command_nb.index("current") == 0:  # type: ignore
@@ -501,9 +544,9 @@ class PokeControllerApp:
             directory = os.path.join("Commands", "McuCommands")
         logger.debug(f"Open folder: '{directory}'")
         if platform.system() == "Windows":
-            subprocess.call(["explorer", directory])
+            subprocess.Popen(["explorer", directory])
         elif platform.system() == "Darwin":
-            subprocess.run(["open", directory], check=False)
+            subprocess.Popen(["open", directory])
 
     def set_cameraid(self, event: Any = None) -> None:
         if self.camera_dic is None:
@@ -573,6 +616,8 @@ class PokeControllerApp:
             # self.show_size_tmp = self.show_size_cb['values'].index(self.show_size_cb.get())
 
     def activateSerial(self) -> None:
+        if getattr(self, "_serial_busy", False):
+            return
         if self.baud_rate.get() == "4800":
             ret = tkmsg.askquestion(
                 "確認",
@@ -581,37 +626,81 @@ class PokeControllerApp:
             if ret != "yes":
                 self.baud_rate_cb.set(value=9600)
                 return
-        if self.ser.isOpened():
-            print("Port is already opened and being closed.")
-            self.ser.closeSerial()
-            self.keyPress = None
-            if self.keyboard is not None:
-                self.keyboard.key = None
-            self.activateSerial()
-        else:
-            if self.ser.openSerial(
-                self.com_port.get(), self.com_port_name.get(), self.baud_rate.get()
-            ):
-                print(
-                    "COM Port " + str(self.com_port.get()) + " connected successfully"
-                )
-                logger.debug(
-                    "COM Port " + str(self.com_port.get()) + " connected successfully"
-                )
-                self.keyPress = KeyPress(self.ser)
-                if self.keyboard is not None:
-                    self.keyboard.key = self.keyPress
-                self.settings.com_port.set(self.com_port.get())
-                self.settings.baud_rate.set(self.baud_rate.get())
-                self.settings.save()
+
+        self._serial_busy = True
+        com_port = self.com_port.get()
+        com_port_name = self.com_port_name.get()
+        baud_rate = self.baud_rate.get()
+        self.reloadComPort["state"] = "disabled"
+        self.disconnectComPort["state"] = "disabled"
+
+        def _worker() -> None:
+            opened = False
+            was_opened = False
+            try:
+                if self.ser.isOpened():
+                    was_opened = True
+                    print("Port is already opened and being closed.")
+                    self.ser.closeSerial()
+                opened = bool(self.ser.openSerial(com_port, com_port_name, baud_rate))
+            except Exception as e:
+                logger.error(f"Serial activation failed: {e}")
+            finally:
+
+                def _done() -> None:
+                    if opened:
+                        print(f"COM Port {com_port} connected successfully")
+                        logger.debug(f"COM Port {com_port} connected successfully")
+                        self.keyPress = KeyPress(self.ser)
+                        if self.keyboard is not None:
+                            self.keyboard.key = self.keyPress
+                        self.settings.com_port.set(com_port)
+                        self.settings.baud_rate.set(baud_rate)
+                        self.settings.save()
+                    elif was_opened:
+                        self.keyPress = None
+                        if self.keyboard is not None:
+                            self.keyboard.key = None
+                    self.reloadComPort["state"] = "normal"
+                    self.disconnectComPort["state"] = "normal"
+                    self._serial_busy = False
+
+                self._run_on_ui(_done)
+
+        threading.Thread(
+            target=_worker, name="SerialActivateWorker", daemon=True
+        ).start()
 
     def inactivateSerial(self) -> None:
-        if self.ser.isOpened():
-            print("Port is already opened and being closed.")
-            self.ser.closeSerial()
-            self.keyPress = None
-            if self.keyboard is not None:
-                self.keyboard.key = None
+        if getattr(self, "_serial_busy", False):
+            return
+        if not self.ser.isOpened():
+            return
+        self._serial_busy = True
+        self.reloadComPort["state"] = "disabled"
+        self.disconnectComPort["state"] = "disabled"
+
+        def _worker() -> None:
+            try:
+                print("Port is already opened and being closed.")
+                self.ser.closeSerial()
+            except Exception as e:
+                logger.error(f"Serial close failed: {e}")
+            finally:
+
+                def _done() -> None:
+                    self.keyPress = None
+                    if self.keyboard is not None:
+                        self.keyboard.key = None
+                    self.reloadComPort["state"] = "normal"
+                    self.disconnectComPort["state"] = "normal"
+                    self._serial_busy = False
+
+                self._run_on_ui(_done)
+
+        threading.Thread(
+            target=_worker, name="SerialCloseWorker", daemon=True
+        ).start()
 
     def activateKeyboard(self) -> None:
         is_windows = platform.system() == "Windows"
@@ -713,22 +802,50 @@ class PokeControllerApp:
             self.cur_command = self.mcu_cur_command
 
     def reloadCommands(self) -> None:
+        if getattr(self, "_commands_reloading", False):
+            return
+        self._commands_reloading = True
         # 表示しているタブを読み取って、どのコマンドを表示しているか取得、リロード後もそれが選択されるようにする
         oldval_mcu = self.mcu_cb.get()
         oldval_py = self.py_cb.get()
+        self.reloadCommandButton["state"] = "disabled"
+        self.startButton["state"] = "disabled"
 
-        self.py_classes = self.py_loader.reload()
-        self.mcu_classes = self.mcu_loader.reload()
+        def _worker() -> None:
+            py_classes = None
+            mcu_classes = None
+            error: Exception | None = None
+            try:
+                py_classes = self.py_loader.reload()
+                mcu_classes = self.mcu_loader.reload()
+            except Exception as e:
+                error = e
+                logger.error(f"Command reload failed: {e}")
+            finally:
 
-        # Restore the command selecting state if possible
-        self.setCommandItems()
-        if oldval_mcu in self.mcu_cb["values"]:
-            self.mcu_cb.set(oldval_mcu)
-        if oldval_py in self.py_cb["values"]:
-            self.py_cb.set(oldval_py)
-        self.assignCommand()
-        print("Finished reloading command modules.")
-        logger.info("Reloaded commands.")
+                def _done() -> None:
+                    if error is None and py_classes is not None and mcu_classes is not None:
+                        self.py_classes = py_classes
+                        self.mcu_classes = mcu_classes
+
+                        # Restore the command selecting state if possible
+                        self.setCommandItems()
+                        if oldval_mcu in self.mcu_cb["values"]:
+                            self.mcu_cb.set(oldval_mcu)
+                        if oldval_py in self.py_cb["values"]:
+                            self.py_cb.set(oldval_py)
+                        self.assignCommand()
+                        print("Finished reloading command modules.")
+                        logger.info("Reloaded commands.")
+                    self.reloadCommandButton["state"] = "normal"
+                    self.startButton["state"] = "normal"
+                    self._commands_reloading = False
+
+                self._run_on_ui(_done)
+
+        threading.Thread(
+            target=_worker, name="ReloadCommandsWorker", daemon=True
+        ).start()
 
     def startPlay(self, *event: Any) -> None:
         if self.cur_command is None:

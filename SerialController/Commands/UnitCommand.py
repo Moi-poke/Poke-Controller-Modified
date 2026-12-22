@@ -1,10 +1,40 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
+import queue
+import threading
 from time import sleep
+from loguru import logger
 
 from . import CommandBase
 from .Keys import Button, Hat, KeyPress
+
+_UNIT_CMD_QUEUE: queue.SimpleQueue = queue.SimpleQueue()
+_UNIT_CMD_WORKER_LOCK = threading.Lock()
+_UNIT_CMD_WORKER: threading.Thread | None = None
+
+
+def _unit_cmd_worker_loop() -> None:
+    while True:
+        cmd, ser = _UNIT_CMD_QUEUE.get()
+        try:
+            cmd.start(ser)
+        except Exception as e:
+            logger.error(f"UnitCommand async execution failed: {e}")
+
+
+def _ensure_unit_cmd_worker() -> None:
+    global _UNIT_CMD_WORKER
+    if _UNIT_CMD_WORKER is not None and _UNIT_CMD_WORKER.is_alive():
+        return
+    with _UNIT_CMD_WORKER_LOCK:
+        if _UNIT_CMD_WORKER is None or not _UNIT_CMD_WORKER.is_alive():
+            _UNIT_CMD_WORKER = threading.Thread(
+                target=_unit_cmd_worker_loop,
+                name="UnitCommandWorker",
+                daemon=True,
+            )
+            _UNIT_CMD_WORKER.start()
 
 
 # Sigle button command
@@ -15,6 +45,10 @@ class UnitCommand(CommandBase.Command):
     def start(self, ser, postProcess=None):
         self.isRunning = True
         self.key = KeyPress(ser)
+
+    def start_async(self, ser):
+        _ensure_unit_cmd_worker()
+        _UNIT_CMD_QUEUE.put((self, ser))
 
     def end(self, ser):
         pass
