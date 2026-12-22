@@ -101,6 +101,13 @@ class CaptureArea(tk.Canvas):
         self._showing_disabled = True
         self._rect_queue: queue.SimpleQueue = queue.SimpleQueue()
         self._render_timestamps: deque[float] = deque(maxlen=60)
+        self._target_interval_ms: float = 1000.0 / max(1, int(fps))
+        self._prep_lock = threading.Lock()
+        self._prep_stop = threading.Event()
+        self._prep_wake = threading.Event()
+        self._prep_thread: threading.Thread | None = None
+        self._prepared_frame: tuple[int, tuple[int, int], Image.Image] | None = None
+        self._is_show_cached: bool = True
 
         self.stick_handler = StreamHandler()
         self.stick_logging_level = DEBUG
@@ -256,8 +263,9 @@ class CaptureArea(tk.Canvas):
             self.BindRightClick()
 
     def setFps(self, fps):
-        # self.next_frames = int(16 * (60 / int(fps)))
-        self.next_frames = int(1000 / int(fps))
+        fps_int = max(1, int(fps))
+        self._target_interval_ms = 1000.0 / fps_int
+        self.next_frames = max(1, int(self._target_interval_ms))
         logger.info(f"FPS set to {fps}")
 
     def setShowsize(self, show_height, show_width):
@@ -265,6 +273,9 @@ class CaptureArea(tk.Canvas):
         self.show_height = int(show_height)
         self.show_size = (self.show_width, self.show_height)
         self._last_frame_seq = -1
+        with self._prep_lock:
+            self._prepared_frame = None
+        self._prep_wake.set()
         self.config(width=self.show_width, height=self.show_height)
         print("Show size set to {0} x {1}".format(self.show_width, self.show_height))
         logger.info(
@@ -533,12 +544,92 @@ class CaptureArea(tk.Canvas):
                 self.RSTICK_logger.debug(",".join(list(map(str, _))))
 
     def startCapture(self):
+        self._prep_stop.clear()
+        if self._prep_thread is None or not self._prep_thread.is_alive():
+            self._prep_thread = threading.Thread(
+                target=self._preview_prep_worker,
+                name="PreviewPrepThread",
+                daemon=True,
+            )
+            self._prep_thread.start()
         self.capture()
 
+    def stopCapture(self):
+        self._prep_stop.set()
+        self._prep_wake.set()
+        if self._prep_thread is not None and self._prep_thread.is_alive():
+            self._prep_thread.join(timeout=1.0)
+        self._prep_thread = None
+        with self._prep_lock:
+            self._prepared_frame = None
+
+    def _preview_prep_worker(self):
+        worker_last_seq = -1
+        worker_last_size = None
+        has_seq_api = hasattr(self.camera, "readFrameWithSeq")
+        while not self._prep_stop.is_set():
+            if not self._is_show_cached or (
+                hasattr(self.camera, "isOpened") and not self.camera.isOpened()
+            ):
+                worker_last_seq = -1
+                with self._prep_lock:
+                    self._prepared_frame = None
+                self._prep_wake.wait(0.05)
+                self._prep_wake.clear()
+                continue
+
+            show_size = self.show_size
+            if show_size != worker_last_size:
+                worker_last_seq = -1
+                worker_last_size = show_size
+
+            try:
+                if has_seq_api:
+                    seq, image_bgr = self.camera.readFrameWithSeq(worker_last_seq)
+                else:
+                    image_bgr = self.camera.readFrame()
+                    seq = worker_last_seq + 1 if image_bgr is not None else worker_last_seq
+            except Exception:
+                self._prep_wake.wait(0.01)
+                self._prep_wake.clear()
+                continue
+
+            if image_bgr is not None:
+                if (image_bgr.shape[1], image_bgr.shape[0]) != show_size:
+                    image_bgr = cv2.resize(
+                        image_bgr, show_size, interpolation=cv2.INTER_LINEAR
+                    )
+                image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
+                image_pil = Image.fromarray(image_rgb)
+                worker_last_seq = seq
+                with self._prep_lock:
+                    self._prepared_frame = (seq, show_size, image_pil)
+            else:
+                self._prep_wake.wait(0.002)
+                self._prep_wake.clear()
+
+    def _render_pil_frame(self, seq: int, image_pil: Image.Image) -> None:
+        self._last_frame_seq = seq
+        if (
+            not self._showing_disabled
+            and isinstance(self.im, ImageTk.PhotoImage)
+            and (self.im.width(), self.im.height()) == self.show_size
+        ):
+            self.im.paste(image_pil)
+        else:
+            image_tk = ImageTk.PhotoImage(image_pil)
+            self.im = image_tk
+            self.itemconfig(self.im_, image=image_tk)
+        self._showing_disabled = False
+        self._render_timestamps.append(time.perf_counter())
+
     def capture(self):
+        t_start = time.perf_counter()
         self._drain_rect_queue()
 
-        if not self.is_show_var.get():
+        is_show = bool(self.is_show_var.get())
+        self._is_show_cached = is_show
+        if not is_show:
             self.after(self.next_frames, self.capture)
             return
 
@@ -551,42 +642,51 @@ class CaptureArea(tk.Canvas):
             self.after(self.next_frames, self.capture)
             return
 
+        prep_thread = self._prep_thread
+        if prep_thread is not None and prep_thread.is_alive():
+            with self._prep_lock:
+                prep = self._prepared_frame
+                self._prepared_frame = None
+            if prep is not None:
+                seq, prep_size, image_pil = prep
+                if prep_size == self.show_size and (
+                    seq != self._last_frame_seq or self._showing_disabled
+                ):
+                    self._render_pil_frame(seq, image_pil)
+                    elapsed_ms = (time.perf_counter() - t_start) * 1000.0
+                    delay_ms = max(1, int(self._target_interval_ms - elapsed_ms))
+                    self.after(delay_ms, self.capture)
+                    return
+            self.after(2, self.capture)
+            return
+
+        # Synchronous fallback (e.g., direct unit-test calls without startCapture())
         if hasattr(self.camera, "readFrameWithSeq"):
             seq, image_bgr = self.camera.readFrameWithSeq(self._last_frame_seq)
             if seq == self._last_frame_seq and not self._showing_disabled:
-                self.after(self.next_frames, self.capture)
+                self.after(2, self.capture)
                 return
         else:
             seq = -1
             image_bgr = self.camera.readFrame()
 
         if image_bgr is not None:
-            self._last_frame_seq = seq
             if (image_bgr.shape[1], image_bgr.shape[0]) != self.show_size:
                 image_bgr = cv2.resize(
                     image_bgr, self.show_size, interpolation=cv2.INTER_LINEAR
                 )
             image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
             image_pil = Image.fromarray(image_rgb)
-
-            if (
-                not self._showing_disabled
-                and isinstance(self.im, ImageTk.PhotoImage)
-                and (self.im.width(), self.im.height()) == self.show_size
-            ):
-                self.im.paste(image_pil)
-            else:
-                image_tk = ImageTk.PhotoImage(image_pil)
-                self.im = image_tk
-                self.itemconfig(self.im_, image=image_tk)
-            self._showing_disabled = False
-            self._render_timestamps.append(time.perf_counter())
-        elif not self._showing_disabled:
-            self.im = self.disabled_tk
-            self.itemconfig(self.im_, image=self.disabled_tk)
-            self._showing_disabled = True
-
-        self.after(self.next_frames, self.capture)
+            self._render_pil_frame(seq, image_pil)
+            elapsed_ms = (time.perf_counter() - t_start) * 1000.0
+            delay_ms = max(1, int(self._target_interval_ms - elapsed_ms))
+            self.after(delay_ms, self.capture)
+        else:
+            if not self._showing_disabled:
+                self.im = self.disabled_tk
+                self.itemconfig(self.im_, image=self.disabled_tk)
+                self._showing_disabled = True
+            self.after(self.next_frames, self.capture)
 
     def getPreviewFps(self) -> float:
         if len(self._render_timestamps) < 2:

@@ -953,6 +953,8 @@ class PokeControllerApp:
             if self._fps_monitor_after_id is not None:
                 self.root.after_cancel(self._fps_monitor_after_id)
                 self._fps_monitor_after_id = None
+            if hasattr(self, "preview") and self.preview is not None:
+                self.preview.stopCapture()
             self.camera.destroy()
             cv2.destroyAllWindows()
             logger.debug("Stop Poke Controller")
