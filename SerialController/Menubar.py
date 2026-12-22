@@ -11,6 +11,7 @@ from loguru import logger
 
 class PokeController_Menubar(tk.Menu):
     def __init__(self, master, **kw):  # type: ignore
+        self.app = master
         self.master = master
         self.root = self.master.root
         self.ser = self.master.ser
@@ -31,8 +32,8 @@ class PokeController_Menubar(tk.Menu):
 
         self.menu.add_checkbutton(
             label="FPSモニター表示",
-            variable=self.master.is_show_fps_monitor,
-            command=self.master.toggleFpsMonitor,
+            variable=self.app.is_show_fps_monitor,
+            command=self.app.toggleFpsMonitor,
         )
         self.menu.add("separator")
         self.menu.add("command", label="設定(dummy)")
