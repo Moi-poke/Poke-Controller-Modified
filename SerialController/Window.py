@@ -63,6 +63,8 @@ class PokeControllerApp:
         self.py_cur_command = None
         self.cur_command = None
         self._ui_callback_queue: queue.SimpleQueue = queue.SimpleQueue()
+        self.is_show_fps_monitor = tk.BooleanVar(value=False)
+        self._fps_monitor_after_id: str | None = None
 
         self.camera_dic: dict | None = None
 
@@ -138,6 +140,8 @@ class PokeControllerApp:
         )
         self.show_size_cb.grid(column="4", padx="10", row="0", sticky="ew")
         self.show_size_cb.bind("<<ComboboxSelected>>", self.applyWindowSize, add="")
+        self.fps_monitor_sep = ttk.Separator(self.camera_f2, orient="vertical")
+        self.fps_monitor_label = ttk.Label(self.camera_f2, text="")
         self.camera_f2.grid(column="0", columnspan="7", row="3", sticky="nsew")
         self.camera_name_l = ttk.Label(self.camera_lf)
         self.camera_name_l.config(anchor="center", text="Camera Name: ")
@@ -513,6 +517,37 @@ class PokeControllerApp:
         self.preview.setFps(self.fps.get())
         self.camera.fps = int(self.fps.get())
 
+    def toggleFpsMonitor(self) -> None:
+        if self.is_show_fps_monitor.get():
+            self.fps_monitor_sep.grid(column="5", row="0", sticky="ns")
+            self.fps_monitor_label.grid(column="6", padx="5", row="0", sticky="ew")
+            self._update_fps_monitor()
+        else:
+            if self._fps_monitor_after_id is not None:
+                self.root.after_cancel(self._fps_monitor_after_id)
+                self._fps_monitor_after_id = None
+            self.fps_monitor_sep.grid_remove()
+            self.fps_monitor_label.grid_remove()
+
+    def _update_fps_monitor(self) -> None:
+        if not self.is_show_fps_monitor.get():
+            self._fps_monitor_after_id = None
+            return
+        cam_fps = (
+            self.camera.getActualFps()
+            if hasattr(self.camera, "getActualFps")
+            else 0.0
+        )
+        view_fps = (
+            self.preview.getPreviewFps()
+            if hasattr(self.preview, "getPreviewFps")
+            else 0.0
+        )
+        self.fps_monitor_label.config(
+            text=f"実測: {cam_fps:.1f} fps (表示: {view_fps:.1f} fps)"
+        )
+        self._fps_monitor_after_id = self.root.after(500, self._update_fps_monitor)
+
     def applyBaudRate(self, event: Any = None) -> None:
         # 未実装
         pass
@@ -758,6 +793,9 @@ class PokeControllerApp:
 
             self.settings.save()
 
+            if self._fps_monitor_after_id is not None:
+                self.root.after_cancel(self._fps_monitor_after_id)
+                self._fps_monitor_after_id = None
             self.camera.destroy()
             cv2.destroyAllWindows()
             logger.debug("Stop Poke Controller")

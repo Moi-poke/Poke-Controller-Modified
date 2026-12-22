@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
-# import collections
+from collections import deque
 import multiprocessing
 from multiprocessing import shared_memory, Value
 import multiprocessing.managers
@@ -178,6 +178,7 @@ class Camera:
         self._frame_lock = threading.Lock()
         self._latest_frame: cv2.Mat | None = None
         self._frame_seq: int = 0
+        self._capture_timestamps: deque[float] = deque(maxlen=60)
         self._is_opened: bool = False
         self.thread: threading.Thread | None = None
         self._stop_event = threading.Event()
@@ -187,14 +188,17 @@ class Camera:
     def _open_capture_device(self, cameraId: int) -> cv2.VideoCapture:
         if os.name == "nt":
             logger.debug("NT OS")
-            try:
-                cap = cv2.VideoCapture(cameraId, cv2.CAP_DSHOW)
-                if cap is not None and cap.isOpened():
-                    return cap
-                if cap is not None:
-                    cap.release()
-            except TypeError:
-                pass
+            for attempt in range(2):
+                try:
+                    cap = cv2.VideoCapture(cameraId, cv2.CAP_DSHOW)
+                    if cap is not None and cap.isOpened():
+                        return cap
+                    if cap is not None:
+                        cap.release()
+                except TypeError:
+                    break
+                if attempt == 0:
+                    time.sleep(0.1)
             return cv2.VideoCapture(cameraId)
         else:
             logger.debug("Not NT OS")
@@ -210,6 +214,7 @@ class Camera:
         with self._frame_lock:
             self._latest_frame = None
             self._frame_seq = 0
+            self._capture_timestamps.clear()
         self._is_opened = False
         self._stop_event.clear()
         self._open_done_event.clear()
@@ -229,6 +234,22 @@ class Camera:
 
     def isOpened(self) -> bool:
         return self._is_opened
+
+    def getActualFps(self) -> float:
+        if not self._is_opened:
+            return 0.0
+        with self._frame_lock:
+            if len(self._capture_timestamps) < 2:
+                return 0.0
+            first = self._capture_timestamps[0]
+            last = self._capture_timestamps[-1]
+            count = len(self._capture_timestamps) - 1
+        if time.perf_counter() - last > 1.5:
+            return 0.0
+        elapsed = last - first
+        if elapsed <= 0:
+            return 0.0
+        return count / elapsed
 
     def readFrame(self) -> cv2.Mat | None:
         if not self._is_opened:
@@ -356,6 +377,7 @@ class Camera:
                     with self._frame_lock:
                         self._latest_frame = frame
                         self._frame_seq += 1
+                        self._capture_timestamps.append(time.perf_counter())
                     if not self._first_frame_event.is_set():
                         self._first_frame_event.set()
                 interval = 1.0 / max(1, int(self.fps))

@@ -29,6 +29,11 @@ class PokeController_Menubar(tk.Menu):
         self.add(tk.CASCADE, menu=self.menu, label="メニュー")
         self.menu.add(tk.CASCADE, menu=self.menu_command, label="コマンド")
 
+        self.menu.add_checkbutton(
+            label="FPSモニター表示",
+            variable=self.master.is_show_fps_monitor,
+            command=self.master.toggleFpsMonitor,
+        )
         self.menu.add("separator")
         self.menu.add("command", label="設定(dummy)")
         # TODO: setup command_id_arg 'false' for menuitem.

@@ -100,6 +100,7 @@ class CaptureArea(tk.Canvas):
         self._last_frame_seq = -1
         self._showing_disabled = True
         self._rect_queue: queue.SimpleQueue = queue.SimpleQueue()
+        self._render_timestamps: deque[float] = deque(maxlen=60)
 
         self.stick_handler = StreamHandler()
         self.stick_logging_level = DEBUG
@@ -579,12 +580,25 @@ class CaptureArea(tk.Canvas):
                 self.im = image_tk
                 self.itemconfig(self.im_, image=image_tk)
             self._showing_disabled = False
+            self._render_timestamps.append(time.perf_counter())
         elif not self._showing_disabled:
             self.im = self.disabled_tk
             self.itemconfig(self.im_, image=self.disabled_tk)
             self._showing_disabled = True
 
         self.after(self.next_frames, self.capture)
+
+    def getPreviewFps(self) -> float:
+        if len(self._render_timestamps) < 2:
+            return 0.0
+        first = self._render_timestamps[0]
+        last = self._render_timestamps[-1]
+        if time.perf_counter() - last > 1.5:
+            return 0.0
+        elapsed = last - first
+        if elapsed <= 0:
+            return 0.0
+        return (len(self._render_timestamps) - 1) / elapsed
 
     def saveCapture(self):
         self.camera.saveCapture()
