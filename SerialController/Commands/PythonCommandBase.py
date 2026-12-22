@@ -46,6 +46,11 @@ class PythonCommand(CommandBase.Command):
         self.postProcess = None
         self.message_dialogue = None
         self._stop_event = threading.Event()
+        self._pause_lock = threading.Lock()
+        self._paused: bool = False
+        self._resume_event = threading.Event()
+        self._resume_event.set()
+        self._wake_event = threading.Event()
         self._line: Optional[Line_Notify] = None
         self._discord: Optional[Discord_Notify] = None
 
@@ -113,9 +118,21 @@ class PythonCommand(CommandBase.Command):
             logger.error(traceback.format_exc(limit=self.traceback_limit))
             print("--------------------------------")
             self.alive = False
+            lock = getattr(self, "_pause_lock", None)
+            if lock is not None:
+                with lock:
+                    self._paused = False
+            else:
+                self._paused = False
             stop_ev = getattr(self, "_stop_event", None)
             if stop_ev is not None:
                 stop_ev.set()
+            wake_ev = getattr(self, "_wake_event", None)
+            if wake_ev is not None:
+                wake_ev.set()
+            resume_ev = getattr(self, "_resume_event", None)
+            if resume_ev is not None:
+                resume_ev.set()
             if self.keys is not None:
                 self.keys.end()
                 self.keys = None
@@ -124,11 +141,81 @@ class PythonCommand(CommandBase.Command):
                 self.postProcess()
                 self.postProcess = None
 
+    @property
+    def is_paused(self) -> bool:
+        return bool(getattr(self, "_paused", False))
+
+    def pause(self) -> bool:
+        lock = getattr(self, "_pause_lock", None)
+        if lock is None:
+            return False
+        with lock:
+            if not self.alive or self._paused:
+                return False
+            self._paused = True
+            self._resume_event.clear()
+            self._wake_event.set()
+        print("-- paused. --")
+        logger.info("Command paused")
+        return True
+
+    def resume(self) -> bool:
+        lock = getattr(self, "_pause_lock", None)
+        if lock is None:
+            return False
+        with lock:
+            if not self._paused:
+                return False
+            self._paused = False
+            self._wake_event.clear()
+            self._resume_event.set()
+        print("-- resumed. --")
+        logger.info("Command resumed")
+        return True
+
+    def _wait_if_paused(self) -> None:
+        if not getattr(self, "_paused", False) or not self.alive:
+            return
+        stop_ev = getattr(self, "_stop_event", None)
+        resume_ev = getattr(self, "_resume_event", None)
+        if resume_ev is None:
+            return
+        saved_holds = None
+        if self.keys is not None:
+            saved_holds = self.keys.releaseForPause()
+        while (
+            getattr(self, "_paused", False)
+            and self.alive
+            and (stop_ev is None or not stop_ev.is_set())
+        ):
+            resume_ev.wait(0.1)
+        if (
+            self.alive
+            and (stop_ev is None or not stop_ev.is_set())
+            and saved_holds
+            and self.keys is not None
+        ):
+            self.keys.restoreAfterPause(saved_holds)
+
     def start(self, ser, postProcess=None):
         self.alive = True
-        stop_ev = getattr(self, "_stop_event", None)
-        if stop_ev is not None:
-            stop_ev.clear()
+        lock = getattr(self, "_pause_lock", None)
+        if lock is not None:
+            with lock:
+                self._paused = False
+                stop_ev = getattr(self, "_stop_event", None)
+                if stop_ev is not None:
+                    stop_ev.clear()
+                wake_ev = getattr(self, "_wake_event", None)
+                if wake_ev is not None:
+                    wake_ev.clear()
+                resume_ev = getattr(self, "_resume_event", None)
+                if resume_ev is not None:
+                    resume_ev.set()
+        else:
+            stop_ev = getattr(self, "_stop_event", None)
+            if stop_ev is not None:
+                stop_ev.clear()
         self.postProcess = postProcess
 
         if not self.thread:
@@ -139,20 +226,47 @@ class PythonCommand(CommandBase.Command):
         self.sendStopRequest()
 
     def sendStopRequest(self):
-        if self.checkIfAlive():  # try if we can stop now
-            self.alive = False
-            stop_ev = getattr(self, "_stop_event", None)
-            if stop_ev is not None:
-                stop_ev.set()
+        if self.alive:
+            lock = getattr(self, "_pause_lock", None)
+            if lock is not None:
+                with lock:
+                    self.alive = False
+                    self._paused = False
+                    stop_ev = getattr(self, "_stop_event", None)
+                    if stop_ev is not None:
+                        stop_ev.set()
+                    wake_ev = getattr(self, "_wake_event", None)
+                    if wake_ev is not None:
+                        wake_ev.set()
+                    resume_ev = getattr(self, "_resume_event", None)
+                    if resume_ev is not None:
+                        resume_ev.set()
+            else:
+                self.alive = False
+                stop_ev = getattr(self, "_stop_event", None)
+                if stop_ev is not None:
+                    stop_ev.set()
             print("-- sent a stop request. --")
             logger.info("Sending stop request")
 
     # NOTE: Use this function if you want to get out from a command loop by yourself
     def finish(self):
         self.alive = False
+        lock = getattr(self, "_pause_lock", None)
+        if lock is not None:
+            with lock:
+                self._paused = False
+        else:
+            self._paused = False
         stop_ev = getattr(self, "_stop_event", None)
         if stop_ev is not None:
             stop_ev.set()
+        wake_ev = getattr(self, "_wake_event", None)
+        if wake_ev is not None:
+            wake_ev.set()
+        resume_ev = getattr(self, "_resume_event", None)
+        if resume_ev is not None:
+            resume_ev.set()
         self.end(self.keys.ser)
 
     # press button at duration times(s)
@@ -180,27 +294,34 @@ class PythonCommand(CommandBase.Command):
         self.checkIfAlive()
 
     def _sleep_interruptible(self, wait_time: float) -> None:
-        duration = float(wait_time)
-        if duration <= 0:
-            return
-        deadline = time.perf_counter() + duration
+        remaining = float(wait_time)
         stop_ev = getattr(self, "_stop_event", None)
-        while self.alive and (stop_ev is None or not stop_ev.is_set()):
-            rem = deadline - time.perf_counter()
-            if rem <= 0.002:
-                break
-            chunk = min(rem - 0.002, 0.1)
-            if stop_ev is not None:
-                if stop_ev.wait(chunk):
-                    return
-            else:
-                sleep(chunk)
-        while self.alive and (stop_ev is None or not stop_ev.is_set()):
-            rem = deadline - time.perf_counter()
-            if rem <= 0:
-                break
-            if rem > 0.0005:
+        wake_ev = getattr(self, "_wake_event", None)
+        if remaining <= 0:
+            self._wait_if_paused()
+            return
+        while (
+            remaining > 0
+            and self.alive
+            and (stop_ev is None or not stop_ev.is_set())
+        ):
+            if getattr(self, "_paused", False):
+                self._wait_if_paused()
+                continue
+            t0 = time.perf_counter()
+            if remaining > 0.002:
+                chunk = min(remaining - 0.002, 0.1)
+                if wake_ev is not None:
+                    wake_ev.wait(chunk)
+                elif stop_ev is not None:
+                    stop_ev.wait(chunk)
+                else:
+                    sleep(chunk)
+            elif remaining > 0.0005:
                 sleep(0.0002)
+            else:
+                sleep(0.0001)
+            remaining -= time.perf_counter() - t0
 
     # do nothing at wait time(s)
     def short_wait(self, wait):
@@ -213,6 +334,8 @@ class PythonCommand(CommandBase.Command):
         self.checkIfAlive()
 
     def checkIfAlive(self):
+        if self.alive and getattr(self, "_paused", False):
+            self._wait_if_paused()
         if not self.alive:
             if self.keys is not None:
                 self.keys.end()

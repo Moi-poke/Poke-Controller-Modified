@@ -283,6 +283,7 @@ class PokeControllerApp:
         self.mcu_cb.pack(side="top")
         self.Command_nb.add(self.mcu_cb, padding="5", text="Mcu Command")
         self.Command_nb.pack(fill="both", expand=True, padx="5", pady="5", side="left")
+        self.Command_nb.bind("<<NotebookTabChanged>>", self._on_command_tab_changed)
 
         self.OpenCommandDirButton = ttk.Button(self.Commands_f)
         self.OpenCommandDirButton.config(image=self.open_folder_img)
@@ -301,6 +302,10 @@ class PokeControllerApp:
         self.startButton.config(text="Start")
         self.startButton.grid(column="1", padx="5", pady="5", row="1", sticky="ew")
         self.startButton.configure(command=self.startPlay)
+        self.pauseButton = ttk.Button(self.Commands_2_f)
+        self.pauseButton.config(text="Pause", state="disabled")
+        self.pauseButton.grid(column="2", padx="5", pady="5", row="1", sticky="ew")
+        self.pauseButton.configure(command=self.togglePause)
 
         self.Commands_f.pack(
             fill="both", expand=True, padx="5", pady="5", anchor=tk.E, side="top"
@@ -847,6 +852,19 @@ class PokeControllerApp:
             target=_worker, name="ReloadCommandsWorker", daemon=True
         ).start()
 
+    def _update_pause_button_visibility(self) -> None:
+        if self.startButton["text"] == "Stop":
+            show = isinstance(self.cur_command, PythonCommandBase.PythonCommand)
+        else:
+            show = self.Command_nb.index(self.Command_nb.select()) == 0  # type: ignore
+        if show:
+            self.pauseButton.grid(column="2", padx="5", pady="5", row="1", sticky="ew")
+        else:
+            self.pauseButton.grid_remove()
+
+    def _on_command_tab_changed(self, event: Any = None) -> None:
+        self._update_pause_button_visibility()
+
     def startPlay(self, *event: Any) -> None:
         if self.cur_command is None:
             print("No commands have been assigned yet.")
@@ -862,11 +880,30 @@ class PokeControllerApp:
         self.startButton["text"] = "Stop"
         self.startButton["command"] = self.stopPlay
         self.reloadCommandButton["state"] = "disabled"
+        if isinstance(self.cur_command, PythonCommandBase.PythonCommand):
+            self.pauseButton["text"] = "Pause"
+            self.pauseButton["state"] = "normal"
+            self.pauseButton.grid(column="2", padx="5", pady="5", row="1", sticky="ew")
+        else:
+            self.pauseButton["text"] = "Pause"
+            self.pauseButton["state"] = "disabled"
+            self.pauseButton.grid_remove()
+
+    def togglePause(self) -> None:
+        if not isinstance(self.cur_command, PythonCommandBase.PythonCommand):
+            return
+        if self.cur_command.is_paused:
+            if self.cur_command.resume():
+                self.pauseButton["text"] = "Pause"
+        else:
+            if self.cur_command.pause():
+                self.pauseButton["text"] = "Resume"
 
     def stopPlay(self) -> None:
         print(self.startButton["text"] + " " + self.cur_command.NAME)
         logger.info(self.startButton["text"] + " " + self.cur_command.NAME)
         self.startButton["state"] = "disabled"
+        self.pauseButton["state"] = "disabled"
         self.cur_command.end(self.ser)
 
     def _stopPlayPost_main(self) -> None:
@@ -874,6 +911,9 @@ class PokeControllerApp:
         self.startButton["command"] = self.startPlay
         self.startButton["state"] = "normal"
         self.reloadCommandButton["state"] = "normal"
+        self.pauseButton["text"] = "Pause"
+        self.pauseButton["state"] = "disabled"
+        self._update_pause_button_visibility()
 
     def stopPlayPost(self) -> None:
         if threading.current_thread() is threading.main_thread():
