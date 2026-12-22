@@ -166,6 +166,7 @@ class UP(UnitCommand):
         self.key.input(Hat.TOP)
         self.wait(0.1)
         self.key.input(Hat.CENTER)
+        self.isRunning = False
         self.key = None
 
 
@@ -178,6 +179,7 @@ class UP_RIGHT(UnitCommand):
         self.key.input(Hat.TOP_RIGHT)
         self.wait(0.1)
         self.key.input(Hat.CENTER)
+        self.isRunning = False
         self.key = None
 
 
@@ -190,6 +192,7 @@ class RIGHT(UnitCommand):
         self.key.input(Hat.RIGHT)
         self.wait(0.1)
         self.key.input(Hat.CENTER)
+        self.isRunning = False
         self.key = None
 
 
@@ -202,6 +205,7 @@ class DOWN_RIGHT(UnitCommand):
         self.key.input(Hat.BTM_RIGHT)
         self.wait(0.1)
         self.key.input(Hat.CENTER)
+        self.isRunning = False
         self.key = None
 
 
@@ -214,6 +218,7 @@ class DOWN(UnitCommand):
         self.key.input(Hat.BTM)
         self.wait(0.1)
         self.key.input(Hat.CENTER)
+        self.isRunning = False
         self.key = None
 
 
@@ -226,6 +231,7 @@ class DOWN_LEFT(UnitCommand):
         self.key.input(Hat.BTM_LEFT)
         self.wait(0.1)
         self.key.input(Hat.CENTER)
+        self.isRunning = False
         self.key = None
 
 
@@ -238,6 +244,7 @@ class LEFT(UnitCommand):
         self.key.input(Hat.LEFT)
         self.wait(0.1)
         self.key.input(Hat.CENTER)
+        self.isRunning = False
         self.key = None
 
 
@@ -250,4 +257,5 @@ class UP_LEFT(UnitCommand):
         self.key.input(Hat.TOP_LEFT)
         self.wait(0.1)
         self.key.input(Hat.CENTER)
+        self.isRunning = False
         self.key = None

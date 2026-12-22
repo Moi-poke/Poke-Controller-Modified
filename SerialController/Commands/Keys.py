@@ -155,6 +155,7 @@ class SendFormat:
         self.L_stick_changed = True
         self.R_stick_changed = True
         self.Hat_pos = Hat.CENTER
+        self.format['hat'] = Hat.CENTER
 
     def convert2str(self):
         str_format = ''
@@ -229,13 +230,9 @@ class Direction:
             return "<{}, {}[deg]>".format(self.stick, self.angle_for_show)
 
     def __eq__(self, other):
-        if not type(other) is Direction:
+        if type(other) is not Direction:
             return False
-
-        if self.stick == other.stick and self.angle_for_show == other.angle_for_show:
-            return True
-        else:
-            return False
+        return self.stick == other.stick and self.x == other.x and self.y == other.y
 
     def getTilting(self):
         tilting = []
@@ -269,7 +266,6 @@ Direction.DOWN = Direction(Stick.LEFT, -90, showName='DOWN')
 Direction.LEFT = Direction(Stick.LEFT, -180, showName='LEFT')
 Direction.UP_RIGHT = Direction(Stick.LEFT, 45, showName='UP_RIGHT')
 Direction.DOWN_RIGHT = Direction(Stick.LEFT, -45, showName='DOWN_RIGHT')
-Direction.DOWN_LEFT = Direction(Stick.LEFT, -135, showName='DOWN_LEFT')
 Direction.DOWN_LEFT = Direction(Stick.LEFT, -135, showName='DOWN_LEFT')
 Direction.UP_LEFT = Direction(Stick.LEFT, 135, showName='UP_LEFT')
 # Right stick for ease of use
@@ -312,16 +308,25 @@ class KeyPress:
 
     def input(self, btns, ifPrint=True):
         self._pushing = dict(self.format.format)
-        if not isinstance(btns, list):
-            btns = [btns]
+        new_btns = btns.copy() if isinstance(btns, list) else [btns]
 
-        for btn in self.holdButton:
-            if not btn in btns:
-                btns.append(btn)
+        held_buttons = [btn for btn in self.holdButton if type(btn) is Button]
+        new_buttons = [btn for btn in new_btns if type(btn) is Button]
+        self.format.setButton(held_buttons + new_buttons)
 
-        self.format.setButton([btn for btn in btns if type(btn) is Button])
-        self.format.setHat([btn for btn in btns if type(btn) is Hat])
-        self.format.setAnyDirection([btn for btn in btns if type(btn) is Direction])
+        held_hats = [btn for btn in self.holdButton if type(btn) is Hat]
+        new_hats = [btn for btn in new_btns if type(btn) is Hat]
+        if new_hats:
+            self.format.setHat([new_hats[-1]])
+        elif held_hats:
+            self.format.setHat([held_hats[-1]])
+        else:
+            self.format.setHat([])
+
+        held_dirs = [btn for btn in self.holdButton if type(btn) is Direction]
+        new_dirs = [btn for btn in new_btns if type(btn) is Direction]
+        # Apply held directions first so newly passed directions override the same stick
+        self.format.setAnyDirection(held_dirs + new_dirs)
 
         self.ser.writeRow(self.format.convert2str())
         self.input_time_0 = time.perf_counter()
@@ -333,47 +338,80 @@ class KeyPress:
         self.pushing2 = dict(self.format.format)
 
         self.ed = time.perf_counter()
-        if not isinstance(btns, list):
-            btns = [btns]
+        btns = btns.copy() if isinstance(btns, list) else [btns]
         # self._logger.debug(btns)
 
         # get tilting direction from angles
         tilts = []
         for dir in [btn for btn in btns if type(btn) is Direction]:
             tiltings = dir.getTilting()
-            for tilting in tiltings:
-                tilts.append(tilting)
+            if tiltings:
+                tilts.extend(tiltings)
+            elif dir.stick == Stick.LEFT:
+                tilts.extend([Tilt.UP, Tilt.RIGHT])
+            elif dir.stick == Stick.RIGHT:
+                tilts.extend([Tilt.R_UP, Tilt.R_RIGHT])
         # self._logger.debug(tilts)
 
         self.format.unsetButton([btn for btn in btns if type(btn) is Button])
-        if unset_hat:
+        held_buttons = [btn for btn in self.holdButton if type(btn) is Button]
+        if held_buttons:
+            self.format.setButton(held_buttons)
+
+        held_hats = [btn for btn in self.holdButton if type(btn) is Hat]
+        has_hat_in_btns = any(type(btn) is Hat for btn in btns)
+        if held_hats:
+            self.format.setHat([held_hats[-1]])
+        elif unset_hat and has_hat_in_btns:
             self.format.unsetHat()
+
         self.format.unsetDirection(tilts)
+        held_dirs = [btn for btn in self.holdButton if type(btn) is Direction]
+        if held_dirs:
+            self.format.setAnyDirection(held_dirs)
+
         self.ser.writeRow(self.format.convert2str())
 
     def hold(self, btns):
-        if not isinstance(btns, list):
-            btns = [btns]
+        btns = btns.copy() if isinstance(btns, list) else [btns]
 
         for btn in btns:
             if btn in self.holdButton:
-                print('Warning: ' + btn.name + ' is already in holding state')
-                self._logger.warning(f"Warning: {btn.name} is already in holding state")
-                return
+                btn_name = getattr(btn, "name", str(btn))
+                print('Warning: ' + btn_name + ' is already in holding state')
+                self._logger.warning(f"Warning: {btn_name} is already in holding state")
+                continue
+
+            if type(btn) is Direction:
+                self.holdButton = [
+                    b for b in self.holdButton
+                    if not (type(b) is Direction and b.stick == btn.stick)
+                ]
+            elif type(btn) is Hat:
+                self.holdButton = [
+                    b for b in self.holdButton if type(b) is not Hat
+                ]
 
             self.holdButton.append(btn)
         self.input(btns)
 
     def holdEnd(self, btns):
-        if not isinstance(btns, list):
-            btns = [btns]
+        btns = btns.copy() if isinstance(btns, list) else [btns]
 
         for btn in btns:
-            self.holdButton.remove(btn)
+            if btn in self.holdButton:
+                self.holdButton.remove(btn)
+            else:
+                btn_name = getattr(btn, "name", str(btn))
+                print('Warning: ' + btn_name + ' is not in holding state')
+                self._logger.warning(f"Warning: {btn_name} is not in holding state")
 
         self.inputEnd(btns)
 
     def end(self):
+        self.holdButton.clear()
+        self.format.resetAllButtons()
+        self.format.resetAllDirections()
         self.ser.writeRow('end')
 
     def serialcommand_direct_send(self, serialcommands: list, waittime: list):

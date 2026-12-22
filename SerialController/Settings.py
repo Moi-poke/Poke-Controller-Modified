@@ -103,10 +103,11 @@ class GuiSettings:
         }
         with open(self.SETTING_PATH, 'w', encoding='utf-8') as file:
             self.setting.write(file)
-        os.chmod(path=self.SETTING_PATH, mode=0o777)
+        os.chmod(path=self.SETTING_PATH, mode=0o600)
 
     def save(self, path=None):
         # Some preparations are needed because tkinter related objects are not serializable.
+        self.load()
 
         self.setting['General Setting'] = {
             'camera_id': self.camera_id.get(),
@@ -127,5 +128,5 @@ class GuiSettings:
 
         with open(self.SETTING_PATH, 'w', encoding='utf-8') as file:
             self.setting.write(file)
-        os.chmod(path=self.SETTING_PATH, mode=0o777)
+        os.chmod(path=self.SETTING_PATH, mode=0o600)
         self._logger.debug('Settings file has been saved.')
