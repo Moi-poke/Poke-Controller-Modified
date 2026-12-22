@@ -1,4 +1,5 @@
 import os
+import threading
 from tkinter import messagebox, simpledialog
 import cv2
 import io
@@ -306,13 +307,40 @@ class WebhookGUI:
             return
         selected_index = self.webhook_options.index(self.selected_webhook.get())
         content = "こんにちは、Discord！"
-        try:
-            if self.webhook.send_message(selected_index, content):
-                messagebox.showinfo("成功", "メッセージが送信されました！")
-            else:
-                messagebox.showerror("エラー", "メッセージの送信に失敗しました。")
-        except Exception as e:
-            messagebox.showerror("エラー", f"メッセージの送信に失敗しました: {e}")
+        self.send_button.config(state="disabled")
+
+        def _worker() -> None:
+            ok = False
+            error: Exception | None = None
+            try:
+                ok = bool(self.webhook.send_message(selected_index, content))
+            except Exception as e:
+                error = e
+
+            def _done() -> None:
+                try:
+                    self.send_button.config(state="normal")
+                    if error is not None:
+                        messagebox.showerror(
+                            "エラー", f"メッセージの送信に失敗しました: {error}"
+                        )
+                    elif ok:
+                        messagebox.showinfo("成功", "メッセージが送信されました！")
+                    else:
+                        messagebox.showerror(
+                            "エラー", "メッセージの送信に失敗しました。"
+                        )
+                except tk.TclError:
+                    pass
+
+            try:
+                self.window.after(0, _done)
+            except tk.TclError:
+                pass
+
+        threading.Thread(
+            target=_worker, name="DiscordWebhookTestWorker", daemon=True
+        ).start()
 
     def add_webhook(self) -> None:
         """

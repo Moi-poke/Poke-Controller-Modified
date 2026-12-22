@@ -27,14 +27,9 @@ class Line_Notify:
                 {"Authorization": f"Bearer {token}"}
                 for key, token in self.token_list.items()
             ]
-            self.res = [
-                requests.get(
-                    "https://notify-api.line.me/api/status", headers=head, timeout=10
-                )
-                for head in self.headers
-            ]
-            self.status = [responses.status_code for responses in self.res]
-            self.chk_token_json = [responses.json() for responses in self.res]
+            # LINE Notify ended service on 2025/3/31; avoid blocking HTTP calls on init.
+            self.status: list[int] = []
+            self.chk_token_json: list[Any] = []
         except Exception:
             pass
 

@@ -408,6 +408,27 @@ class KeyPress:
 
         self.inputEnd(btns)
 
+    def releaseForPause(self) -> list:
+        saved_holds = list(self.holdButton)
+        self.format.resetAllButtons()
+        self.format.resetAllDirections()
+        self.ser.writeRow(self.format.convert2str())
+        return saved_holds
+
+    def restoreAfterPause(self, saved_holds: list) -> None:
+        if not saved_holds:
+            return
+        held_buttons = [btn for btn in saved_holds if type(btn) is Button]
+        if held_buttons:
+            self.format.setButton(held_buttons)
+        held_hats = [btn for btn in saved_holds if type(btn) is Hat]
+        if held_hats:
+            self.format.setHat([held_hats[-1]])
+        held_dirs = [btn for btn in saved_holds if type(btn) is Direction]
+        if held_dirs:
+            self.format.setAnyDirection(held_dirs)
+        self.ser.writeRow(self.format.convert2str())
+
     def end(self):
         self.holdButton.clear()
         self.format.resetAllButtons()

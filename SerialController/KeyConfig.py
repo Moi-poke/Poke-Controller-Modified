@@ -27,14 +27,14 @@ class PokeKeycon:
 
         # Initialize style
         s = ttk.Style()
-        # Create style used by default for all Frames
-        s.configure('TFrame', background='white')
+        # Create style scoped to KeyConfig frames only (avoid overriding global TFrame)
+        s.configure('KeyConfig.TFrame', background='white')
         s.configure('Frame1.TFrame', background='#00c3e3')
         s.configure('Frame2.TFrame', background='#ff4554')
 
         # ttk.Frame.__init__(self, master, **kw)
         # build ui
-        self.key_config_frame = ttk.Frame(self.kc)
+        self.key_config_frame = ttk.Frame(self.kc, style='KeyConfig.TFrame')
         self.frame_2 = ttk.Frame(self.key_config_frame, style='Frame1.TFrame')
 
         self.label_ZL = ttk.Label(self.frame_2)
@@ -202,7 +202,7 @@ class PokeKeycon:
         self.frame_2_3.rowconfigure('1', pad='5')
         self.frame_2_3.columnconfigure('1', pad='5')
 
-        self.frame_button = ttk.Frame(self.key_config_frame)
+        self.frame_button = ttk.Frame(self.key_config_frame, style='KeyConfig.TFrame')
         self.apply_button = ttk.Button(self.frame_button)
         self.apply_button.configure(text='適用')
         self.apply_button.grid(column='0', padx='10', sticky='e')

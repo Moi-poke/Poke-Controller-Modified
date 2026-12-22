@@ -5,6 +5,8 @@ from typing import Any
 import cv2
 import os
 import platform
+import queue
+import threading
 import time
 import tkinter as tk
 from tkinter.scrolledtext import ScrolledText
@@ -95,6 +97,17 @@ class CaptureArea(tk.Canvas):
         self._lmag = None
         self._rangle = None
         self._rmag = None
+        self._last_frame_seq = -1
+        self._showing_disabled = True
+        self._rect_queue: queue.SimpleQueue = queue.SimpleQueue()
+        self._render_timestamps: deque[float] = deque(maxlen=60)
+        self._target_interval_ms: float = 1000.0 / max(1, int(fps))
+        self._prep_lock = threading.Lock()
+        self._prep_stop = threading.Event()
+        self._prep_wake = threading.Event()
+        self._prep_thread: threading.Thread | None = None
+        self._prepared_frame: tuple[int, tuple[int, int], Image.Image] | None = None
+        self._is_show_cached: bool = True
 
         self.stick_handler = StreamHandler()
         self.stick_logging_level = DEBUG
@@ -250,14 +263,19 @@ class CaptureArea(tk.Canvas):
             self.BindRightClick()
 
     def setFps(self, fps):
-        # self.next_frames = int(16 * (60 / int(fps)))
-        self.next_frames = int(1000 / int(fps))
+        fps_int = max(1, int(fps))
+        self._target_interval_ms = 1000.0 / fps_int
+        self.next_frames = max(1, int(self._target_interval_ms))
         logger.info(f"FPS set to {fps}")
 
     def setShowsize(self, show_height, show_width):
         self.show_width = int(show_width)
         self.show_height = int(show_height)
         self.show_size = (self.show_width, self.show_height)
+        self._last_frame_seq = -1
+        with self._prep_lock:
+            self._prepared_frame = None
+        self._prep_wake.set()
         self.config(width=self.show_width, height=self.show_height)
         print("Show size set to {0} x {1}".format(self.show_width, self.show_height))
         logger.info(
@@ -526,34 +544,183 @@ class CaptureArea(tk.Canvas):
                 self.RSTICK_logger.debug(",".join(list(map(str, _))))
 
     def startCapture(self):
+        self._prep_stop.clear()
+        if self._prep_thread is None or not self._prep_thread.is_alive():
+            self._prep_thread = threading.Thread(
+                target=self._preview_prep_worker,
+                name="PreviewPrepThread",
+                daemon=True,
+            )
+            self._prep_thread.start()
         self.capture()
 
-    def capture(self):
-        if self.is_show_var.get():
-            image_bgr = self.camera.readFrame()
+    def stopCapture(self):
+        self._prep_stop.set()
+        self._prep_wake.set()
+        if self._prep_thread is not None and self._prep_thread.is_alive():
+            self._prep_thread.join(timeout=1.0)
+        self._prep_thread = None
+        with self._prep_lock:
+            self._prepared_frame = None
+
+    def _preview_prep_worker(self):
+        worker_last_seq = -1
+        worker_last_size = None
+        has_seq_api = hasattr(self.camera, "readFrameWithSeq")
+        while not self._prep_stop.is_set():
+            if not self._is_show_cached or (
+                hasattr(self.camera, "isOpened") and not self.camera.isOpened()
+            ):
+                worker_last_seq = -1
+                with self._prep_lock:
+                    self._prepared_frame = None
+                self._prep_wake.wait(0.05)
+                self._prep_wake.clear()
+                continue
+
+            show_size = self.show_size
+            if show_size != worker_last_size:
+                worker_last_seq = -1
+                worker_last_size = show_size
+
+            try:
+                if has_seq_api:
+                    seq, image_bgr = self.camera.readFrameWithSeq(worker_last_seq)
+                else:
+                    image_bgr = self.camera.readFrame()
+                    seq = worker_last_seq + 1 if image_bgr is not None else worker_last_seq
+            except Exception:
+                self._prep_wake.wait(0.01)
+                self._prep_wake.clear()
+                continue
+
+            if image_bgr is not None:
+                if (image_bgr.shape[1], image_bgr.shape[0]) != show_size:
+                    image_bgr = cv2.resize(
+                        image_bgr, show_size, interpolation=cv2.INTER_LINEAR
+                    )
+                image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
+                image_pil = Image.fromarray(image_rgb)
+                worker_last_seq = seq
+                with self._prep_lock:
+                    self._prepared_frame = (seq, show_size, image_pil)
+            else:
+                self._prep_wake.wait(0.002)
+                self._prep_wake.clear()
+
+    def _render_pil_frame(self, seq: int, image_pil: Image.Image) -> None:
+        self._last_frame_seq = seq
+        if (
+            not self._showing_disabled
+            and isinstance(self.im, ImageTk.PhotoImage)
+            and (self.im.width(), self.im.height()) == self.show_size
+        ):
+            self.im.paste(image_pil)
         else:
+            image_tk = ImageTk.PhotoImage(image_pil)
+            self.im = image_tk
+            self.itemconfig(self.im_, image=image_tk)
+        self._showing_disabled = False
+        self._render_timestamps.append(time.perf_counter())
+
+    def capture(self):
+        t_start = time.perf_counter()
+        self._drain_rect_queue()
+
+        is_show = bool(self.is_show_var.get())
+        was_show = self._is_show_cached
+        self._is_show_cached = is_show
+        if is_show and not was_show:
+            self._prep_wake.set()
+        if not is_show:
             self.after(self.next_frames, self.capture)
             return
 
-        if image_bgr is not None:
-            image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
-            image_pil = Image.fromarray(image_rgb).resize(self.show_size)
-            image_tk = ImageTk.PhotoImage(image_pil)
+        if hasattr(self.camera, "isOpened") and not self.camera.isOpened():
+            if not self._showing_disabled:
+                self.im = self.disabled_tk
+                self.itemconfig(self.im_, image=self.disabled_tk)
+                self._showing_disabled = True
+                self._last_frame_seq = -1
+            self.after(self.next_frames, self.capture)
+            return
 
-            self.im = image_tk
-            # self.configure( image=image_tk)
-            self.itemconfig(self.im_, image=image_tk)
+        prep_thread = self._prep_thread
+        if prep_thread is not None and prep_thread.is_alive():
+            with self._prep_lock:
+                prep = self._prepared_frame
+                self._prepared_frame = None
+            if prep is not None:
+                seq, prep_size, image_pil = prep
+                if prep_size == self.show_size and (
+                    seq != self._last_frame_seq or self._showing_disabled
+                ):
+                    self._render_pil_frame(seq, image_pil)
+                    elapsed_ms = (time.perf_counter() - t_start) * 1000.0
+                    delay_ms = max(1, int(self._target_interval_ms - elapsed_ms))
+                    self.after(delay_ms, self.capture)
+                    return
+            self.after(2, self.capture)
+            return
+
+        # Synchronous fallback (e.g., direct unit-test calls without startCapture())
+        if hasattr(self.camera, "readFrameWithSeq"):
+            seq, image_bgr = self.camera.readFrameWithSeq(self._last_frame_seq)
+            if seq == self._last_frame_seq and not self._showing_disabled:
+                self.after(2, self.capture)
+                return
         else:
-            self.im = self.disabled_tk
-            # self.configure(image=self.disabled_tk)
-            self.itemconfig(self.im_, image=self.disabled_tk)
+            seq = -1
+            image_bgr = self.camera.readFrame()
 
-        self.after(self.next_frames, self.capture)
+        if image_bgr is not None:
+            if (image_bgr.shape[1], image_bgr.shape[0]) != self.show_size:
+                image_bgr = cv2.resize(
+                    image_bgr, self.show_size, interpolation=cv2.INTER_LINEAR
+                )
+            image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
+            image_pil = Image.fromarray(image_rgb)
+            self._render_pil_frame(seq, image_pil)
+            elapsed_ms = (time.perf_counter() - t_start) * 1000.0
+            delay_ms = max(1, int(self._target_interval_ms - elapsed_ms))
+            self.after(delay_ms, self.capture)
+        else:
+            if not self._showing_disabled:
+                self.im = self.disabled_tk
+                self.itemconfig(self.im_, image=self.disabled_tk)
+                self._showing_disabled = True
+            self.after(self.next_frames, self.capture)
+
+    def getPreviewFps(self) -> float:
+        if len(self._render_timestamps) < 2:
+            return 0.0
+        first = self._render_timestamps[0]
+        last = self._render_timestamps[-1]
+        if time.perf_counter() - last > 1.5:
+            return 0.0
+        elapsed = last - first
+        if elapsed <= 0:
+            return 0.0
+        return (len(self._render_timestamps) - 1) / elapsed
 
     def saveCapture(self):
         self.camera.saveCapture()
 
+    def _drain_rect_queue(self):
+        while not self._rect_queue.empty():
+            try:
+                rect_args = self._rect_queue.get_nowait()
+            except queue.Empty:
+                break
+            self._draw_img_rect(*rect_args)
+
     def ImgRect(self, x1, y1, x2, y2, outline, tag, ms):
+        if threading.current_thread() is threading.main_thread():
+            self._draw_img_rect(x1, y1, x2, y2, outline, tag, ms)
+        else:
+            self._rect_queue.put((x1, y1, x2, y2, outline, tag, ms))
+
+    def _draw_img_rect(self, x1, y1, x2, y2, outline, tag, ms):
         ratio_x = float(self.show_size[0] / self.camera.capture_size[0])
         ratio_y = float(self.show_size[1] / self.camera.capture_size[1])
         self.create_rectangle(
@@ -641,43 +808,43 @@ class ControllerGUI:
 
         # ABXY
         tk.Button(
-            abxy_frame, text="A", command=lambda: UnitCommand.A().start(ser)
+            abxy_frame, text="A", command=lambda: UnitCommand.A().start_async(ser)
         ).grid(row=1, column=2)
         tk.Button(
-            abxy_frame, text="B", command=lambda: UnitCommand.B().start(ser)
+            abxy_frame, text="B", command=lambda: UnitCommand.B().start_async(ser)
         ).grid(row=2, column=1)
         tk.Button(
-            abxy_frame, text="X", command=lambda: UnitCommand.X().start(ser)
+            abxy_frame, text="X", command=lambda: UnitCommand.X().start_async(ser)
         ).grid(row=0, column=1)
         tk.Button(
-            abxy_frame, text="Y", command=lambda: UnitCommand.Y().start(ser)
+            abxy_frame, text="Y", command=lambda: UnitCommand.Y().start_async(ser)
         ).grid(row=1, column=0)
         abxy_frame.place(relx=0.2, rely=0.3)
 
         # HAT
         tk.Button(
-            hat_frame, text="UP", command=lambda: UnitCommand.UP().start(ser)
+            hat_frame, text="UP", command=lambda: UnitCommand.UP().start_async(ser)
         ).grid(row=0, column=1)
         tk.Button(
-            hat_frame, text="", command=lambda: UnitCommand.UP_RIGHT().start(ser)
+            hat_frame, text="", command=lambda: UnitCommand.UP_RIGHT().start_async(ser)
         ).grid(row=0, column=2)
         tk.Button(
-            hat_frame, text="RIGHT", command=lambda: UnitCommand.RIGHT().start(ser)
+            hat_frame, text="RIGHT", command=lambda: UnitCommand.RIGHT().start_async(ser)
         ).grid(row=1, column=2)
         tk.Button(
-            hat_frame, text="", command=lambda: UnitCommand.DOWN_RIGHT().start(ser)
+            hat_frame, text="", command=lambda: UnitCommand.DOWN_RIGHT().start_async(ser)
         ).grid(row=2, column=2)
         tk.Button(
-            hat_frame, text="DOWN", command=lambda: UnitCommand.DOWN().start(ser)
+            hat_frame, text="DOWN", command=lambda: UnitCommand.DOWN().start_async(ser)
         ).grid(row=2, column=1)
         tk.Button(
-            hat_frame, text="", command=lambda: UnitCommand.DOWN_LEFT().start(ser)
+            hat_frame, text="", command=lambda: UnitCommand.DOWN_LEFT().start_async(ser)
         ).grid(row=2, column=0)
         tk.Button(
-            hat_frame, text="LEFT", command=lambda: UnitCommand.LEFT().start(ser)
+            hat_frame, text="LEFT", command=lambda: UnitCommand.LEFT().start_async(ser)
         ).grid(row=1, column=0)
         tk.Button(
-            hat_frame, text="", command=lambda: UnitCommand.UP_LEFT().start(ser)
+            hat_frame, text="", command=lambda: UnitCommand.UP_LEFT().start_async(ser)
         ).grid(row=0, column=0)
         hat_frame.place(relx=0.2, rely=0.6)
 
@@ -686,31 +853,31 @@ class ControllerGUI:
             joycon_L_frame,
             text="L",
             width=20,
-            command=lambda: UnitCommand.L().start(ser),
+            command=lambda: UnitCommand.L().start_async(ser),
         ).place(x=30, y=30)
         tk.Button(
             joycon_L_frame,
             text="ZL",
             width=20,
-            command=lambda: UnitCommand.ZL().start(ser),
+            command=lambda: UnitCommand.ZL().start_async(ser),
         ).place(x=30, y=0)
         tk.Button(
             joycon_L_frame,
             text="LCLICK",
             width=7,
-            command=lambda: UnitCommand.LCLICK().start(ser),
+            command=lambda: UnitCommand.LCLICK().start_async(ser),
         ).place(x=120, y=120)
         tk.Button(
             joycon_L_frame,
             text="MINUS",
             width=5,
-            command=lambda: UnitCommand.MINUS().start(ser),
+            command=lambda: UnitCommand.MINUS().start_async(ser),
         ).place(x=220, y=70)
         tk.Button(
             joycon_L_frame,
             text="CAP",
             width=5,
-            command=lambda: UnitCommand.CAPTURE().start(ser),
+            command=lambda: UnitCommand.CAPTURE().start_async(ser),
         ).place(x=200, y=270)
 
         # R side
@@ -718,31 +885,31 @@ class ControllerGUI:
             joycon_R_frame,
             text="R",
             width=20,
-            command=lambda: UnitCommand.R().start(ser),
+            command=lambda: UnitCommand.R().start_async(ser),
         ).place(x=120, y=30)
         tk.Button(
             joycon_R_frame,
             text="ZR",
             width=20,
-            command=lambda: UnitCommand.ZR().start(ser),
+            command=lambda: UnitCommand.ZR().start_async(ser),
         ).place(x=120, y=0)
         tk.Button(
             joycon_R_frame,
             text="RCLICK",
             width=7,
-            command=lambda: UnitCommand.RCLICK().start(ser),
+            command=lambda: UnitCommand.RCLICK().start_async(ser),
         ).place(x=120, y=205)
         tk.Button(
             joycon_R_frame,
             text="PLUS",
             width=5,
-            command=lambda: UnitCommand.PLUS().start(ser),
+            command=lambda: UnitCommand.PLUS().start_async(ser),
         ).place(x=35, y=70)
         tk.Button(
             joycon_R_frame,
             text="HOME",
             width=5,
-            command=lambda: UnitCommand.HOME().start(ser),
+            command=lambda: UnitCommand.HOME().start_async(ser),
         ).place(x=50, y=270)
 
         joycon_L_frame.grid(row=0, column=0)

@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
-# import collections
+from collections import deque
 import multiprocessing
 from multiprocessing import shared_memory, Value
 import multiprocessing.managers
 from multiprocessing.sharedctypes import Synchronized
 import queue
 import threading
+import time
 from time import sleep
 import traceback
 from typing import Any
@@ -174,64 +175,102 @@ class Camera:
         self.fps = int(fps)
         self.capture_size = (1280, 720)
         self.capture_dir = "Captures"
-        self.frame_queue: CustomQueue = CustomQueue()
+        self._frame_lock = threading.Lock()
+        self._latest_frame: cv2.Mat | None = None
+        self._frame_seq: int = 0
+        self._capture_timestamps: deque[float] = deque(maxlen=60)
+        self._is_opened: bool = False
         self.thread: threading.Thread | None = None
         self._stop_event = threading.Event()
+        self._open_done_event = threading.Event()
+        self._first_frame_event = threading.Event()
+
+    def _open_capture_device(self, cameraId: int) -> cv2.VideoCapture:
+        if os.name == "nt":
+            logger.debug("NT OS")
+            for attempt in range(2):
+                try:
+                    cap = cv2.VideoCapture(cameraId, cv2.CAP_DSHOW)
+                    if cap is not None and cap.isOpened():
+                        return cap
+                    if cap is not None:
+                        cap.release()
+                except TypeError:
+                    break
+                if attempt == 0:
+                    time.sleep(0.1)
+            return cv2.VideoCapture(cameraId)
+        else:
+            logger.debug("Not NT OS")
+            return cv2.VideoCapture(cameraId)
 
     def openCamera(self, cameraId: int) -> None:
-        self.frame_queue = CustomQueue()
-        if self.camera is not None or (self.thread is not None and self.thread.is_alive()):
+        if self._is_opened or self.camera is not None or (
+            self.thread is not None and self.thread.is_alive()
+        ):
             logger.debug("Camera is already opened")
             self.destroy()
 
-        if os.name == "nt":
-            logger.debug("NT OS")
-            self.camera = cv2.VideoCapture(cameraId)
-            # self.camera = VideoCaptureWrapper(cameraId, cv2.CAP_DSHOW) # マルチプロセスにする場合
-        else:
-            logger.debug("Not NT OS")
-            # self.camera = VideoCaptureWrapper(cameraId) # マルチプロセスにする場合
-            self.camera = cv2.VideoCapture(cameraId)
+        with self._frame_lock:
+            self._latest_frame = None
+            self._frame_seq = 0
+            self._capture_timestamps.clear()
+        self._is_opened = False
+        self._stop_event.clear()
+        self._open_done_event.clear()
+        self._first_frame_event.clear()
 
-        if not self.camera.isOpened():
-            print("Camera ID " + str(cameraId) + " can't open.")
-            logger.error(f"Camera ID {cameraId} cannot open.")
-            return
-        print("Camera ID " + str(cameraId) + " opened successfully")
-        logger.debug(f"Camera ID {cameraId} opened successfully.")
-        # print(self.camera.get(cv2.CAP_PROP_FRAME_WIDTH))
-        # self.camera.set(cv2.CAP_PROP_FPS, 60)
-        self.camera.set(cv2.CAP_PROP_FRAME_WIDTH, self.capture_size[0])
-        self.camera.set(cv2.CAP_PROP_FRAME_HEIGHT, self.capture_size[1])
-        self.camera_thread_start()
-        # self.camera_update()
-
-    # self.camera.set(cv2.CAP_PROP_SETTINGS, 0)
+        logger.debug("Camera thread starting")
+        self.thread = threading.Thread(
+            target=self._camera_worker,
+            args=(cameraId,),
+            name="CameraThread",
+            daemon=True,
+        )
+        self.thread.start()
+        self._open_done_event.wait(timeout=10.0)
+        if self._is_opened:
+            self._first_frame_event.wait(timeout=0.5)
 
     def isOpened(self) -> bool:
-        logger.debug("Camera is opened")
-        if self.camera is None:
-            return False
-        if isinstance(self.camera, VideoCaptureWrapper) or isinstance(
-            self.camera, cv2.VideoCapture
-        ):
-            return bool(self.camera.isOpened())
-        return False
+        return self._is_opened
+
+    def getActualFps(self) -> float:
+        if not self._is_opened:
+            return 0.0
+        with self._frame_lock:
+            if len(self._capture_timestamps) < 2:
+                return 0.0
+            first = self._capture_timestamps[0]
+            last = self._capture_timestamps[-1]
+            count = len(self._capture_timestamps) - 1
+        if time.perf_counter() - last > 1.5:
+            return 0.0
+        elapsed = last - first
+        if elapsed <= 0:
+            return 0.0
+        return count / elapsed
 
     def readFrame(self) -> cv2.Mat | None:
-        if isinstance(self.camera, VideoCaptureWrapper) or isinstance(
-            self.camera, cv2.VideoCapture
-        ):
-            if self.frame_queue:
-                frame = self.frame_queue.get()
-                if frame is None:
-                    return None
-                return frame.copy()
-            else:
-                logger.debug("Frame queue is empty")
-                return None
-        else:
+        if not self._is_opened:
             return None
+        with self._frame_lock:
+            frame = self._latest_frame
+        if frame is None:
+            return None
+        return frame.copy()
+
+    def readFrameWithSeq(self, last_seq: int = -1) -> tuple[int, cv2.Mat | None]:
+        if not self._is_opened:
+            return 0, None
+        with self._frame_lock:
+            seq = self._frame_seq
+            if seq == last_seq:
+                return seq, None
+            frame = self._latest_frame
+        if frame is None:
+            return seq, None
+        return seq, frame.copy()
 
     def saveCapture(
         self,
@@ -292,23 +331,9 @@ class Camera:
 
     def destroy(self) -> None:
         self.camera_thread_stop()
-        if self.camera is not None:
-            if self.camera.isOpened():
-                self.camera.release()
-            self.camera = None
-            logger.debug("Camera destroyed")
-
-    def camera_thread_start(self) -> None:
-        if self.camera is None:
-            logger.error("Camera is not opened")
-            return
-        self.camera_thread_stop()
-        self._stop_event.clear()
-        logger.debug("Camera thread starting")
-        self.thread = threading.Thread(
-            target=self.camera_update, name="CameraThread", daemon=True
-        )
-        self.thread.start()
+        with self._frame_lock:
+            self._latest_frame = None
+        logger.debug("Camera destroyed")
 
     def camera_thread_stop(self) -> None:
         self._stop_event.set()
@@ -318,17 +343,59 @@ class Camera:
             logger.debug("Camera thread stopped")
         self.thread = None
 
-    def camera_update(self) -> None:
-        cam = self.camera
-        if cam is None:
-            logger.error("Camera is not opened")
-            return
-        logger.debug("Camera update thread started")
-        while not self._stop_event.is_set() and cam.isOpened():
-            ret, frame = cam.read()
-            if ret and frame is not None:
-                self.frame_queue.put(frame)
-            self._stop_event.wait(1 / max(1, int(self.fps)))
+    def _camera_worker(self, cameraId: int) -> None:
+        cap = None
+        try:
+            cap = self._open_capture_device(cameraId)
+            if cap is None or not cap.isOpened():
+                print("Camera ID " + str(cameraId) + " can't open.")
+                logger.error(f"Camera ID {cameraId} cannot open.")
+                self._is_opened = False
+                self.camera = None
+                self._open_done_event.set()
+                return
+
+            self.camera = cap
+            self._is_opened = True
+            print("Camera ID " + str(cameraId) + " opened successfully")
+            logger.debug(f"Camera ID {cameraId} opened successfully.")
+            try:
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            except Exception:
+                pass
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.capture_size[0])
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.capture_size[1])
+            self._open_done_event.set()
+
+            logger.debug("Camera update thread started")
+            while not self._stop_event.is_set() and cap.isOpened():
+                t_start = time.perf_counter()
+                ret, frame = cap.read()
+                if ret and frame is not None:
+                    if isinstance(frame, np.ndarray):
+                        frame.flags.writeable = False
+                    with self._frame_lock:
+                        self._latest_frame = frame
+                        self._frame_seq += 1
+                        self._capture_timestamps.append(time.perf_counter())
+                    if not self._first_frame_event.is_set():
+                        self._first_frame_event.set()
+                interval = 1.0 / max(1, int(self.fps))
+                remaining = interval - (time.perf_counter() - t_start)
+                if remaining > 0:
+                    self._stop_event.wait(remaining)
+        except Exception:
+            logger.error("Camera update thread error")
+            logger.error(traceback.format_exc())
+            self._open_done_event.set()
+        finally:
+            self._is_opened = False
+            self.camera = None
+            if cap is not None:
+                try:
+                    cap.release()
+                except Exception:
+                    pass
 
 
 # カメラの読み込み処理をマルチプロセス化する

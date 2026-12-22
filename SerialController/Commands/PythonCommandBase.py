@@ -3,9 +3,12 @@
 from __future__ import annotations
 from typing import Optional
 
+import configparser
 import cv2
+import os
 import threading
 from abc import abstractmethod
+from collections import OrderedDict
 from time import sleep
 import random
 import time
@@ -42,12 +45,49 @@ class PythonCommand(CommandBase.Command):
         self.alive: bool = True
         self.postProcess = None
         self.message_dialogue = None
+        self._stop_event = threading.Event()
+        self._pause_lock = threading.Lock()
+        self._paused: bool = False
+        self._resume_event = threading.Event()
+        self._resume_event.set()
+        self._wake_event = threading.Event()
+        self._line: Optional[Line_Notify] = None
+        self._discord: Optional[Discord_Notify] = None
 
         self.traceback_limit = 5
 
+    def _create_line_notify(self) -> Line_Notify:
+        return Line_Notify()
+
+    def _create_discord_notify(self) -> Discord_Notify:
+        return Discord_Notify()
+
+    @property
+    def Line(self) -> Line_Notify:
+        line = getattr(self, "_line", None)
+        if line is None:
+            line = self._create_line_notify()
+            self._line = line
+        return line
+
+    @Line.setter
+    def Line(self, value: Optional[Line_Notify]) -> None:
+        self._line = value
+
+    @property
+    def Discord(self) -> Discord_Notify:
+        discord = getattr(self, "_discord", None)
+        if discord is None:
+            discord = self._create_discord_notify()
+            self._discord = discord
+        return discord
+
+    @Discord.setter
+    def Discord(self, value: Optional[Discord_Notify]) -> None:
+        self._discord = value
+
     def __post_init__(self):
-        self.Line = Line_Notify()
-        self.Discord = Discord_Notify()
+        # Line and Discord are initialized lazily on first use.
         pass
 
     # @abstractclassmethod
@@ -78,6 +118,21 @@ class PythonCommand(CommandBase.Command):
             logger.error(traceback.format_exc(limit=self.traceback_limit))
             print("--------------------------------")
             self.alive = False
+            lock = getattr(self, "_pause_lock", None)
+            if lock is not None:
+                with lock:
+                    self._paused = False
+            else:
+                self._paused = False
+            stop_ev = getattr(self, "_stop_event", None)
+            if stop_ev is not None:
+                stop_ev.set()
+            wake_ev = getattr(self, "_wake_event", None)
+            if wake_ev is not None:
+                wake_ev.set()
+            resume_ev = getattr(self, "_resume_event", None)
+            if resume_ev is not None:
+                resume_ev.set()
             if self.keys is not None:
                 self.keys.end()
                 self.keys = None
@@ -86,8 +141,81 @@ class PythonCommand(CommandBase.Command):
                 self.postProcess()
                 self.postProcess = None
 
+    @property
+    def is_paused(self) -> bool:
+        return bool(getattr(self, "_paused", False))
+
+    def pause(self) -> bool:
+        lock = getattr(self, "_pause_lock", None)
+        if lock is None:
+            return False
+        with lock:
+            if not self.alive or self._paused:
+                return False
+            self._paused = True
+            self._resume_event.clear()
+            self._wake_event.set()
+        print("-- paused. --")
+        logger.info("Command paused")
+        return True
+
+    def resume(self) -> bool:
+        lock = getattr(self, "_pause_lock", None)
+        if lock is None:
+            return False
+        with lock:
+            if not self._paused:
+                return False
+            self._paused = False
+            self._wake_event.clear()
+            self._resume_event.set()
+        print("-- resumed. --")
+        logger.info("Command resumed")
+        return True
+
+    def _wait_if_paused(self) -> None:
+        if not getattr(self, "_paused", False) or not self.alive:
+            return
+        stop_ev = getattr(self, "_stop_event", None)
+        resume_ev = getattr(self, "_resume_event", None)
+        if resume_ev is None:
+            return
+        saved_holds = None
+        if self.keys is not None:
+            saved_holds = self.keys.releaseForPause()
+        while (
+            getattr(self, "_paused", False)
+            and self.alive
+            and (stop_ev is None or not stop_ev.is_set())
+        ):
+            resume_ev.wait(0.1)
+        if (
+            self.alive
+            and (stop_ev is None or not stop_ev.is_set())
+            and saved_holds
+            and self.keys is not None
+        ):
+            self.keys.restoreAfterPause(saved_holds)
+
     def start(self, ser, postProcess=None):
         self.alive = True
+        lock = getattr(self, "_pause_lock", None)
+        if lock is not None:
+            with lock:
+                self._paused = False
+                stop_ev = getattr(self, "_stop_event", None)
+                if stop_ev is not None:
+                    stop_ev.clear()
+                wake_ev = getattr(self, "_wake_event", None)
+                if wake_ev is not None:
+                    wake_ev.clear()
+                resume_ev = getattr(self, "_resume_event", None)
+                if resume_ev is not None:
+                    resume_ev.set()
+        else:
+            stop_ev = getattr(self, "_stop_event", None)
+            if stop_ev is not None:
+                stop_ev.clear()
         self.postProcess = postProcess
 
         if not self.thread:
@@ -98,15 +226,48 @@ class PythonCommand(CommandBase.Command):
         self.sendStopRequest()
 
     def sendStopRequest(self):
-        if self.checkIfAlive():  # try if we can stop now
-            self.alive = False
+        if self.alive:
+            lock = getattr(self, "_pause_lock", None)
+            if lock is not None:
+                with lock:
+                    self.alive = False
+                    self._paused = False
+                    stop_ev = getattr(self, "_stop_event", None)
+                    if stop_ev is not None:
+                        stop_ev.set()
+                    wake_ev = getattr(self, "_wake_event", None)
+                    if wake_ev is not None:
+                        wake_ev.set()
+                    resume_ev = getattr(self, "_resume_event", None)
+                    if resume_ev is not None:
+                        resume_ev.set()
+            else:
+                self.alive = False
+                stop_ev = getattr(self, "_stop_event", None)
+                if stop_ev is not None:
+                    stop_ev.set()
             print("-- sent a stop request. --")
             logger.info("Sending stop request")
 
     # NOTE: Use this function if you want to get out from a command loop by yourself
     def finish(self):
         self.alive = False
-        self.end(self.keys.ser)
+        lock = getattr(self, "_pause_lock", None)
+        if lock is not None:
+            with lock:
+                self._paused = False
+        else:
+            self._paused = False
+        stop_ev = getattr(self, "_stop_event", None)
+        if stop_ev is not None:
+            stop_ev.set()
+        wake_ev = getattr(self, "_wake_event", None)
+        if wake_ev is not None:
+            wake_ev.set()
+        resume_ev = getattr(self, "_resume_event", None)
+        if resume_ev is not None:
+            resume_ev.set()
+        self.checkIfAlive()
 
     # press button at duration times(s)
     def press(self, buttons, duration=0.1, wait=0.1):
@@ -132,24 +293,49 @@ class PythonCommand(CommandBase.Command):
         self.keys.holdEnd(buttons)
         self.checkIfAlive()
 
+    def _sleep_interruptible(self, wait_time: float) -> None:
+        remaining = float(wait_time)
+        stop_ev = getattr(self, "_stop_event", None)
+        wake_ev = getattr(self, "_wake_event", None)
+        if remaining <= 0:
+            self._wait_if_paused()
+            return
+        while (
+            remaining > 0
+            and self.alive
+            and (stop_ev is None or not stop_ev.is_set())
+        ):
+            if getattr(self, "_paused", False):
+                self._wait_if_paused()
+                continue
+            t0 = time.perf_counter()
+            if remaining > 0.002:
+                chunk = min(remaining - 0.002, 0.1)
+                if wake_ev is not None:
+                    wake_ev.wait(chunk)
+                elif stop_ev is not None:
+                    stop_ev.wait(chunk)
+                else:
+                    sleep(chunk)
+            elif remaining > 0.0005:
+                sleep(0.0002)
+            else:
+                sleep(0.0001)
+            remaining -= time.perf_counter() - t0
+
     # do nothing at wait time(s)
     def short_wait(self, wait):
-        current_time = time.perf_counter()
-        while time.perf_counter() < current_time + wait:
-            pass
+        self._sleep_interruptible(wait)
         self.checkIfAlive()
 
     # do nothing at wait time(s)
     def wait(self, wait):
-        if float(wait) > 0.1:
-            sleep(wait)
-        else:
-            current_time = time.perf_counter()
-            while time.perf_counter() < current_time + wait:
-                pass
+        self._sleep_interruptible(wait)
         self.checkIfAlive()
 
     def checkIfAlive(self):
+        if self.alive and getattr(self, "_paused", False):
+            self._wait_if_paused()
         if not self.alive:
             if self.keys is not None:
                 self.keys.end()
@@ -289,22 +475,16 @@ class PythonCommand(CommandBase.Command):
             # self.keyPress = None (ここでNoneはNGなはず)
             self.reload_com_port()
         else:
-            if self.keys.ser.openSerial(
-                Settings.GuiSettings().com_port.get(),
-                Settings.GuiSettings().com_port_name.get(),
-                Settings.GuiSettings().baud_rate.get(),
-            ):
-                print(
-                    "COM Port "
-                    + str(Settings.GuiSettings().com_port.get())
-                    + " connected successfully"
-                )
-                logger.debug(
-                    "COM Port "
-                    + str(Settings.GuiSettings().com_port.get())
-                    + " connected successfully"
-                )
-                # self.keyPress = None (ここでNoneはNGなはず)
+            cfg = configparser.ConfigParser()
+            cfg.optionxform = str
+            if os.path.isfile(Settings.GuiSettings.SETTING_PATH):
+                cfg.read(Settings.GuiSettings.SETTING_PATH, encoding="utf-8")
+            com_port = cfg.getint("General Setting", "com_port", fallback=0)
+            com_port_name = cfg.get("General Setting", "com_port_name", fallback="")
+            baud_rate = cfg.getint("General Setting", "baud_rate", fallback=9600)
+            if self.keys.ser.openSerial(com_port, com_port_name, baud_rate):
+                print(f"COM Port {com_port} connected successfully")
+                logger.debug(f"COM Port {com_port} connected successfully")
 
 
 class PokeConDialogue(object):
@@ -544,6 +724,9 @@ class PokeConDialogue(object):
 
 
 TEMPLATE_PATH = "./Template/"
+_TEMPLATE_CACHE: OrderedDict[tuple[str, int, int], cv2.Mat] = OrderedDict()
+_TEMPLATE_CACHE_LOCK = threading.Lock()
+_TEMPLATE_CACHE_MAX = 128
 
 
 def _get_template_filespec(template_path: str) -> str:
@@ -561,28 +744,49 @@ def _get_template_filespec(template_path: str) -> str:
         return path.join(TEMPLATE_PATH, template_path)
 
 
+def _load_cached_image(filespec: str, flags: int) -> cv2.Mat | None:
+    abs_path = path.abspath(filespec)
+    try:
+        mtime_ns = os.stat(abs_path).st_mtime_ns
+    except OSError:
+        return cv2.imread(filespec, flags)
+    key = (abs_path, flags, mtime_ns)
+    with _TEMPLATE_CACHE_LOCK:
+        cached = _TEMPLATE_CACHE.get(key)
+        if cached is not None:
+            _TEMPLATE_CACHE.move_to_end(key)
+            return cached
+    img = cv2.imread(abs_path, flags)
+    if img is not None:
+        if isinstance(img, np.ndarray):
+            img.flags.writeable = False
+        with _TEMPLATE_CACHE_LOCK:
+            _TEMPLATE_CACHE[key] = img
+            if len(_TEMPLATE_CACHE) > _TEMPLATE_CACHE_MAX:
+                _TEMPLATE_CACHE.popitem(last=False)
+    return img
+
+
 class ImageProcPythonCommand(PythonCommand):
     def __init__(self, cam, gui=None):
         super(ImageProcPythonCommand, self).__init__()
 
-        # self._logger = getLogger(__name__)
-        # self._logger.addHandler(NullHandler())
-        # self._logger.setLevel(DEBUG)
-        # self._logger.propagate = True
-
         self.camera = cam
-        # deprecated
-        # self.Line = Line_Notify(self.camera)
-
         self.gui = gui
 
         self.gsrc = cv2.cuda_GpuMat()
         self.gtmpl = cv2.cuda_GpuMat()
         self.gresult = cv2.cuda_GpuMat()
 
+    def _create_line_notify(self) -> Line_Notify:
+        return Line_Notify(self.camera)
+
+    def _create_discord_notify(self) -> Discord_Notify:
+        return Discord_Notify(camera=self.camera)
+
     def __post_init__(self):
-        self.Line = Line_Notify(self.camera)
-        self.Discord = Discord_Notify(camera=self.camera)
+        # Line and Discord are initialized lazily on first use.
+        pass
 
     # Judge if current screenshot contains an image using template matching
     # It's recommended that you use gray_scale option unless the template color wouldn't be cared for performace
@@ -603,24 +807,36 @@ class ImageProcPythonCommand(PythonCommand):
         if crop is None:
             crop = []
         src = self.camera.readFrame()
-        src = cv2.cvtColor(src, cv2.COLOR_BGR2GRAY) if use_gray else src
+        if src is None:
+            logger.warning("isContainTemplate: camera.readFrame() returned None")
+            return False
 
         offset_x, offset_y = 0, 0
         if len(crop) == 4:
             offset_x, offset_y = crop[0], crop[1]
             src = src[crop[1] : crop[3], crop[0] : crop[2]]
+        if src.size == 0:
+            return False
 
-        template = cv2.imread(
-            _get_template_filespec(template_path),
+        src = cv2.cvtColor(src, cv2.COLOR_BGR2GRAY) if use_gray else src
+
+        template_spec = _get_template_filespec(template_path)
+        template = _load_cached_image(
+            template_spec,
             cv2.IMREAD_GRAYSCALE if use_gray else cv2.IMREAD_COLOR,
         )
+        if template is None:
+            raise FileNotFoundError(f"Template image not found: {template_spec}")
 
         # mask用画像読み込み
         if mask_path is None:
             mask = None
             method = cv2.TM_CCOEFF_NORMED
         else:
-            mask = cv2.imread(_get_template_filespec(mask_path), 0)
+            mask_spec = _get_template_filespec(mask_path)
+            mask = _load_cached_image(mask_spec, 0)
+            if mask is None:
+                raise FileNotFoundError(f"Mask image not found: {mask_spec}")
             method = cv2.TM_CCORR_NORMED
 
         w, h = template.shape[1], template.shape[0]
@@ -669,20 +885,29 @@ class ImageProcPythonCommand(PythonCommand):
         if crop is None:
             crop = []
         src = self.camera.readFrame()
-        src = cv2.cvtColor(src, cv2.COLOR_BGR2GRAY) if use_gray else src
+        if src is None:
+            logger.warning("isContainTemplate_max: camera.readFrame() returned None")
+            return -1, [], []
 
         offset_x, offset_y = 0, 0
         if len(crop) == 4:
             offset_x, offset_y = crop[0], crop[1]
             src = src[crop[1] : crop[3], crop[0] : crop[2]]
+        if src.size == 0:
+            return -1, [], []
+
+        src = cv2.cvtColor(src, cv2.COLOR_BGR2GRAY) if use_gray else src
 
         max_val_list = []
         judge_threshold_list = []
         for template_path in template_path_list:
-            template = cv2.imread(
-                _get_template_filespec(template_path),
+            template_spec = _get_template_filespec(template_path)
+            template = _load_cached_image(
+                template_spec,
                 cv2.IMREAD_GRAYSCALE if use_gray else cv2.IMREAD_COLOR,
             )
+            if template is None:
+                raise FileNotFoundError(f"Template image not found: {template_spec}")
             w, h = template.shape[1], template.shape[0]
 
             method = cv2.TM_CCOEFF_NORMED
